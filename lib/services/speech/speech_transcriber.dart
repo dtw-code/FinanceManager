@@ -103,6 +103,20 @@ abstract class SpeechTranscriber {
   /// first time somebody holds the button and says nothing.
   Stream<SpeechResult> get results;
 
+  /// How loud it is right now, from 0 (silence) to 1, while a session is
+  /// open.
+  ///
+  /// Only for showing that the microphone is live. It is a rough,
+  /// engine-specific loudness and nothing should be measured with it; what
+  /// it is for is the difference between a screen that is listening and a
+  /// screen that has quietly stopped, which a person cannot otherwise tell
+  /// until they have finished speaking.
+  ///
+  /// A broadcast stream, like [results]. An engine that cannot report
+  /// loudness simply never adds to it, and a caller gets a flat line
+  /// rather than an error.
+  Stream<double> get soundLevel;
+
   /// Opens the microphone.
   ///
   /// Asks for permission if it has not been given. Throws

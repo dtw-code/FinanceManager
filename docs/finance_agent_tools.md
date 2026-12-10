@@ -118,6 +118,7 @@ this, so no tool has to remember to.
 | Tool | Parameters | Notes |
 | --- | --- | --- |
 | `create_loan` | `person_name`, `amount`, `type` (`borrow`\|`lend`), `due_date` | The person row is created on first use |
+| `update_loan` | `loan_id`, any of `amount`, `direction`, `due_date` | Who the loan is with is **not** editable: moving a record registers a person and rescores two of them, so that stays on the screen or goes through `merge_people` |
 | `mark_loan_complete` | `trans_id`, `returned_on?` | |
 | `mark_loan_pending` | `trans_id` | Undo of the above |
 | `delete_loan` | `trans_id` | |

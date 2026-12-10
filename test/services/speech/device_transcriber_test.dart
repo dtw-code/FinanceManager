@@ -68,7 +68,8 @@ void main() {
       expect(
         engine.cancelled,
         0,
-        reason: 'cancel throws away what was said, which to somebody who '
+        reason:
+            'cancel throws away what was said, which to somebody who '
             'just finished a sentence looks like the app losing it',
       );
     });
@@ -111,6 +112,91 @@ void main() {
     });
   });
 
+  group('one session does not leak into the next', () {
+    // A result still in flight when the next session opens. The screen has
+    // its own guard for the commoner case — see AskPage._onHeard — because
+    // the plugin holds one handler and a straggler delivered through the
+    // new session's closure cannot be told apart here.
+    test('a result stamped with a session that has ended is dropped', () async {
+      final heard = <SpeechResult>[];
+      transcriber.results.listen(heard.add);
+
+      await transcriber.start();
+      engine.say('what did I spend on food', isFinal: true);
+      await pumpEventQueue();
+      await transcriber.stop();
+
+      await transcriber.start();
+      heard.clear();
+
+      // The straggler from the first session, arriving late.
+      engine.sayAs(1, 'what did I spend on food', isFinal: true);
+      engine.say('and on travel');
+      await pumpEventQueue();
+
+      expect(heard.map((r) => r.text), ['and on travel']);
+    });
+
+    test('a new session starts with nothing committed', () async {
+      final heard = <SpeechResult>[];
+      transcriber.results.listen(heard.add);
+
+      await transcriber.start();
+      engine.say('first question', isFinal: true);
+      await pumpEventQueue();
+      await transcriber.stop();
+
+      await transcriber.start();
+      engine.say('second question', isFinal: true);
+      await pumpEventQueue();
+
+      expect(heard.last.text, 'second question');
+    });
+  });
+
+  group('how loud it is', () {
+    test('the platform band is mapped onto 0..1 and clamped', () async {
+      final levels = <double>[];
+      transcriber.soundLevel.listen(levels.add);
+      await transcriber.start();
+
+      engine.hear(-2);
+      engine.hear(4);
+      engine.hear(10);
+      // Outside the band either way: neither is an error, both are clamped.
+      engine.hear(-40);
+      engine.hear(99);
+      await pumpEventQueue();
+
+      expect(levels, [0, 0.5, 1, 0, 1]);
+    });
+
+    test('stopping reports silence, so the picture settles', () async {
+      final levels = <double>[];
+      transcriber.soundLevel.listen(levels.add);
+      await transcriber.start();
+
+      engine.hear(10);
+      await transcriber.stop();
+      await pumpEventQueue();
+
+      expect(levels.last, 0);
+    });
+
+    test('loudness from a finished session is dropped too', () async {
+      await transcriber.start();
+      await transcriber.stop();
+      await transcriber.start();
+
+      final levels = <double>[];
+      transcriber.soundLevel.listen(levels.add);
+      engine.hearAs(1, 10);
+      await pumpEventQueue();
+
+      expect(levels, isEmpty);
+    });
+  });
+
   group('before the microphone opens', () {
     test('a refusal this time can be asked again', () async {
       permission.status = MicPermissionStatus.denied;
@@ -119,8 +205,11 @@ void main() {
         transcriber.start(),
         throwsA(
           isA<SpeechException>()
-              .having((e) => e.failure, 'failure',
-                  SpeechFailure.permissionDenied)
+              .having(
+                (e) => e.failure,
+                'failure',
+                SpeechFailure.permissionDenied,
+              )
               .having((e) => e.isRetryable, 'isRetryable', isTrue)
               .having((e) => e.message, 'message', contains('again')),
         ),
@@ -135,8 +224,11 @@ void main() {
         transcriber.start(),
         throwsA(
           isA<SpeechException>()
-              .having((e) => e.failure, 'failure',
-                  SpeechFailure.permissionPermanentlyDenied)
+              .having(
+                (e) => e.failure,
+                'failure',
+                SpeechFailure.permissionPermanentlyDenied,
+              )
               .having((e) => e.isRetryable, 'isRetryable', isFalse)
               .having((e) => e.message, 'message', contains('Settings')),
         ),
@@ -166,11 +258,14 @@ void main() {
       expect(engine.initialised, 1);
     });
 
-    test('two sessions at once is a programming error, not a failure', () async {
-      await transcriber.start();
+    test(
+      'two sessions at once is a programming error, not a failure',
+      () async {
+        await transcriber.start();
 
-      expect(transcriber.start, throwsA(isA<StateError>()));
-    });
+        expect(transcriber.start, throwsA(isA<StateError>()));
+      },
+    );
   });
 
   group('while listening', () {
@@ -265,12 +360,15 @@ void main() {
   });
 
   group('after disposal', () {
-    test('it cancels a session in flight rather than keeping the mic', () async {
-      await transcriber.start();
-      await transcriber.dispose();
+    test(
+      'it cancels a session in flight rather than keeping the mic',
+      () async {
+        await transcriber.start();
+        await transcriber.dispose();
 
-      expect(engine.cancelled, 1);
-    });
+        expect(engine.cancelled, 1);
+      },
+    );
 
     test('results closes', () async {
       var closed = false;
@@ -312,9 +410,18 @@ class _FakeEngine implements SpeechEngine {
   void Function(String errorMsg, bool permanent)? _onError;
   void Function(String status)? _onStatus;
 
-  /// What the recogniser heard.
+  /// What the recogniser heard, through the current session's callback.
   void say(String words, {bool isFinal = false}) =>
       _onResult?.call(words, isFinal);
+
+  /// The same, through the callback the Nth `listen` installed (1-based).
+  ///
+  /// A real plugin holds only the newest handler; keeping them all is how
+  /// a test reaches a session that has already ended.
+  void sayAs(int session, String words, {bool isFinal = false}) =>
+      _results[session - 1](words, isFinal);
+
+  void hearAs(int session, double level) => _levels[session - 1]?.call(level);
 
   void fail(String errorMsg, {bool permanent = false}) =>
       _onError?.call(errorMsg, permanent);
@@ -335,12 +442,26 @@ class _FakeEngine implements SpeechEngine {
   @override
   Future<void> listen({
     required void Function(String words, bool isFinal) onResult,
+    void Function(double level)? onSoundLevel,
     List<String> contextualPhrases = const [],
   }) async {
     listens++;
     _onResult = onResult;
+    _onSoundLevel = onSoundLevel;
+    _results.add(onResult);
+    _levels.add(onSoundLevel);
     phrases = contextualPhrases;
   }
+
+  /// Reports a loudness, as the platform does while somebody speaks.
+  void hear(double level) => _onSoundLevel?.call(level);
+
+  void Function(double level)? _onSoundLevel;
+
+  /// Every callback installed so far, so a test can reach a session that
+  /// has already ended.
+  final _results = <void Function(String, bool)>[];
+  final _levels = <void Function(double)?>[];
 
   @override
   Future<void> stop() async => stopped++;

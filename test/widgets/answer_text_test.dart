@@ -6,6 +6,7 @@ import 'package:expense_tracker/widgets/chat/answer_text.dart';
 /// The formatting a model actually emits, and the half-finished states it
 /// passes through while streaming.
 void main() {
+  _tableTests();
   group('inline markers', () {
     test('bold is the figure the answer is about', () {
       expect(answerSpans('You have **Rs 1,615** left'), const [
@@ -167,6 +168,105 @@ void main() {
     ) async {
       await show(tester, 'You have **Rs 1,6');
       expect(tester.takeException(), isNull);
+    });
+  });
+}
+
+// Models lay a breakdown out as a pipe table whether or not anything
+// renders one. Shown as plain text that is the one shape in an answer that
+// is less readable than the prose it replaced.
+void _tableTests() {
+  group('tables', () {
+    test('a header, its rule and its rows become a grid', () {
+      final blocks = answerBlocks(
+        'Here:\n'
+        '| Tag | Spent |\n'
+        '|-----|-------|\n'
+        '| Food | Rs 308 |\n'
+        '| Travel | Rs 222 |\n'
+        'That is all.',
+      );
+
+      expect(blocks, hasLength(3));
+      expect(blocks.first, isA<AnswerLineBlock>());
+      expect(blocks.last, isA<AnswerLineBlock>());
+
+      final table = blocks[1] as AnswerTableBlock;
+      expect(table.hasHeader, isTrue);
+      expect(table.rows, hasLength(3), reason: 'the rule is not a row');
+      expect(table.columns, 2);
+      expect(table.rows.first.first.single.text, 'Tag');
+      expect(table.rows.last.last.single.text, 'Rs 222');
+    });
+
+    test('cells keep their own formatting', () {
+      final table =
+          answerBlocks('| Tag | Spent |\n|--|--|\n| Food | **Rs 308** |')[0]
+              as AnswerTableBlock;
+
+      expect(
+        table.rows.last.last.single,
+        const AnswerSpan('Rs 308', bold: true),
+      );
+    });
+
+    test('a table with no rule is still a table', () {
+      final blocks = answerBlocks('| Food | Rs 308 |\n| Travel | Rs 222 |');
+      final table = blocks.single as AnswerTableBlock;
+
+      expect(table.hasHeader, isFalse);
+      expect(table.rows, hasLength(2));
+    });
+
+    test('a short row is not dropped, and the grid stays square', () {
+      final table =
+          answerBlocks('| Tag | Spent |\n|--|--|\n| Food |')[0]
+              as AnswerTableBlock;
+
+      expect(table.rows, hasLength(2));
+      expect(table.rows.last, hasLength(1));
+      expect(table.columns, 2);
+    });
+
+    test('a blank cell in the middle is a cell', () {
+      final table =
+          answerBlocks('| a |  | c |\n| d | e | f |')[0] as AnswerTableBlock;
+
+      expect(table.rows.first, hasLength(3));
+      expect(table.rows.first[1], isEmpty);
+    });
+
+    // Every prefix of an answer is a frame somebody sees.
+    test('a table arriving a character at a time never throws', () {
+      const answer =
+          'Here:\n| Tag | Spent |\n|-----|-------|\n| Food | Rs 308 |\nDone.';
+      for (var i = 1; i <= answer.length; i++) {
+        expect(() => answerBlocks(answer.substring(0, i)), returnsNormally);
+      }
+    });
+
+    test('the first lone pipe is left as text until it is a grid', () {
+      final blocks = answerBlocks('|');
+      expect(blocks.single, isA<AnswerLineBlock>());
+    });
+
+    test('a pipe inside a sentence is not a table', () {
+      final blocks = answerBlocks('Food | Travel came to Rs 530.');
+      expect(blocks.single, isA<AnswerLineBlock>());
+    });
+
+    testWidgets('it renders as a Table, not as pipes', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AnswerText('| Tag | Spent |\n|--|--|\n| Food | Rs 308 |'),
+          ),
+        ),
+      );
+
+      expect(find.byType(Table), findsOneWidget);
+      expect(find.textContaining('|--'), findsNothing);
+      expect(find.text('Food'), findsOneWidget);
     });
   });
 }

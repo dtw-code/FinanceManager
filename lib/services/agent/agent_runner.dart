@@ -316,9 +316,9 @@ where in the app to do it.''';
 says which one you got. Read it; never assume.
 
 One record happens at once. create_expense, update_expense,
-create_recurring, create_loan, split_expense, mark_recurring_paid and
-mark_loan_settled save as soon as you call them, and answer `saved: true`
-with a summary. Say
+create_recurring, create_loan, update_loan, split_expense,
+mark_recurring_paid and mark_loan_settled save as soon as you call them,
+and answer `saved: true` with a summary. Say
 what was recorded, in one line, using the figures from the result. Do not
 ask permission first and do not offer to do it again — the user has an
 Undo for it.
@@ -337,8 +337,9 @@ it is phrased.
 
 A correction is an edit, not a second record. When the user revises
 something — a different amount, the wrong tag, the wrong day — call
-update_expense with the id of the row and only the fields that change.
-Never ask them to undo a record so you can add it again.
+update_expense, or update_loan on the loan book, with the id of the row
+and only the fields that change. Never ask them to undo a record so you
+can add it again.
 
 One tool for one job. A bill they paid and are owed part of back is
 split_expense, not an expense plus loans. A pile of imported expenses going

@@ -644,6 +644,194 @@ class MarkRecurringPaidTool extends WriteTool {
   }
 }
 
+/// Corrects a loan that is already recorded.
+///
+/// The counterpart to [UpdateExpenseTool], and wanted for the same reason:
+/// the figure somebody says first is often not the figure, and before this
+/// the agent's only answer on the loan book was to delete the row and
+/// record it again — which loses the created date the whole credit score
+/// is reckoned from.
+///
+/// **Who a loan is with is deliberately not editable here.** Moving a
+/// record to a different person can register a new person and changes the
+/// score of two of them, which is the kind of reach into rows the user
+/// cannot see that `write_gate.dart` keeps behind a card. This tool runs at
+/// once instead, so it stays what the gate allows that for: the fields of
+/// one record the user just named. The screen can move a loan between
+/// people, where the person doing it is looking at it; a duplicate name is
+/// merge_people's job.
+class UpdateLoanTool extends WriteTool {
+  const UpdateLoanTool(super.deps);
+
+  @override
+  String get name => 'update_loan';
+
+  @override
+  String get description =>
+      'Correct a loan that is already recorded — its amount, its direction, '
+      'or when it is due. Use this when the user revises something they '
+      'just told you; do not ask them to undo and record it again. Needs '
+      'the id from get_loans. Pass only the fields that change; the rest '
+      'stay as they are. Who the loan is with cannot be changed here: say '
+      'that it has to be done on the Borrow & Lend screen, and use '
+      'merge_people if the same person was recorded twice. Saves straight '
+      'away and tells you what changed; the user can undo it.';
+
+  @override
+  Map<String, Object?> get schema => toolSchema(
+    properties: {
+      'loan_id': stringProp('The loan to correct, from get_loans.'),
+      'amount': numberProp('The corrected amount in rupees. Omit to keep it.'),
+      'direction': {
+        'type': 'string',
+        'description':
+            'lend if the user gave the money, borrow if they took it. '
+            'Omit to keep it.',
+        'enum': ['lend', 'borrow'],
+      },
+      'due_date': stringProp(
+        'The corrected due date, YYYY-MM-DD. Work out a relative term from '
+        'the date in your instructions. Omit to keep it.',
+      ),
+    },
+    required: ['loan_id'],
+  );
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    final id = args.requireString('loan_id');
+    final amount = args.optionalDouble('amount');
+    final dueDate = args.optionalDate('due_date');
+    final direction = args.has('direction')
+        ? args.oneOf('direction', const ['lend', 'borrow'])
+        : null;
+    final now = deps.clock();
+    final today = DateTime(now.year, now.month, now.day);
+
+    // Named rather than silently ignored: a model that thinks it moved a
+    // loan to somebody else would tell the user so.
+    if (args.has('person_name')) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'Who a loan is with cannot be changed here. Tell the user to edit '
+          'it on the Borrow & Lend screen, or use merge_people if the same '
+          'person was recorded under two names.',
+          field: 'person_name',
+        ),
+      );
+    }
+
+    if (amount == null && direction == null && dueDate == null) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'Nothing to change. Name at least one of amount, direction or '
+          'due_date.',
+          field: 'loan_id',
+        ),
+      );
+    }
+
+    // Every loan, not the pending ones: a settled loan can have been
+    // recorded wrongly too, and its amount is still what the user is owed
+    // or owes in the history.
+    final all = await deps.loanDb.getLoans();
+    final loan = all.where((item) => item.transId == id).firstOrNull;
+    if (loan == null) {
+      throw ToolArgumentException(
+        ToolError.notFound(
+          'No loan with id "$id". Find it with get_loans.',
+          field: 'loan_id',
+        ),
+      );
+    }
+
+    if (amount != null && amount <= 0) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'A loan has to be more than zero.',
+          field: 'amount',
+        ),
+      );
+    }
+
+    final type = direction == null
+        ? loan.type
+        : (direction == 'lend' ? LoanType.lend : LoanType.borrow);
+    final newAmount = amount ?? loan.amount;
+    final newDueDate = dueDate ?? loan.dueDate;
+
+    // Unlike create_loan, a due date in the past is allowed: a loan
+    // recorded weeks ago can legitimately be corrected to a date that has
+    // been and gone, and the row is already overdue on the screen either
+    // way. What is refused is a due date before the loan existed, which is
+    // not a term anybody agreed to.
+    if (newDueDate.isBefore(_dayOf(loan.createdAt))) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'That due date, ${isoDay(newDueDate)}, is before the loan was made '
+          'on ${isoDay(loan.createdAt)} — today is ${isoDay(today)}.',
+          field: 'due_date',
+        ),
+      );
+    }
+
+    final changes = <String, Object?>{
+      if (money(newAmount) != money(loan.amount))
+        'amount': {'from': money(loan.amount), 'to': money(newAmount)},
+      if (type != loan.type)
+        'direction': {'from': loan.type.name, 'to': type.name},
+      if (isoDay(newDueDate) != isoDay(loan.dueDate))
+        'due_date': {'from': isoDay(loan.dueDate), 'to': isoDay(newDueDate)},
+    };
+
+    if (changes.isEmpty) {
+      return ToolResult.ok({
+        'already_done': true,
+        'summary':
+            'That loan with ${loan.personName} is already recorded that '
+            'way; nothing changed.',
+      });
+    }
+
+    return offer(
+      title: 'Correct a loan',
+      preview: {
+        'loan_id': id,
+        'person_name': loan.personName,
+        'amount': money(newAmount),
+        'direction': type.name,
+        'due_date': isoDay(newDueDate),
+        'settled': !loan.isPending,
+        'changed': changes,
+        // The one consequence that is not on the row being changed. A
+        // person's score is worked out from their lend history, so a
+        // correction to an amount or a due date moves it, and the user may
+        // see a different number next to that name afterwards.
+        'note':
+            'The credit score for ${loan.personName} is worked out again '
+            'from their loans after this.',
+      },
+      commit: (key) => asAgent(
+        changes.containsKey('amount')
+            ? 'Corrected the loan with ${loan.personName} to '
+                  '${rupees(newAmount)}'
+            : 'Corrected the loan with ${loan.personName}',
+        key,
+        () => deps.loans.updateLoan(
+          loan,
+          personName: loan.personName,
+          amount: newAmount,
+          type: type,
+          dueDate: newDueDate,
+        ),
+      ),
+    );
+  }
+
+  static DateTime _dayOf(DateTime value) =>
+      DateTime(value.year, value.month, value.day);
+}
+
 /// Marks a loan settled.
 class MarkLoanSettledTool extends WriteTool {
   const MarkLoanSettledTool(super.deps);

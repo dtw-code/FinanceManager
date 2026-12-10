@@ -66,6 +66,7 @@ class ToolRegistry {
       UpdateExpenseTool(this.writes),
       CreateRecurringTool(this.writes),
       CreateLoanTool(this.writes),
+      UpdateLoanTool(this.writes),
       MarkRecurringPaidTool(this.writes),
       MarkLoanSettledTool(this.writes),
 

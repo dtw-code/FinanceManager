@@ -276,6 +276,11 @@ class _FakeTranscriber implements SpeechTranscriber {
   @override
   Stream<SpeechResult> get results => _results.stream;
 
+  final _levels = StreamController<double>.broadcast();
+
+  @override
+  Stream<double> get soundLevel => _levels.stream;
+
   @override
   Future<void> start({List<String> contextualPhrases = const []}) async {
     if (startDelay != null) await Future<void>.delayed(startDelay!);
@@ -294,5 +299,6 @@ class _FakeTranscriber implements SpeechTranscriber {
   Future<void> dispose() async {
     cancelled++;
     if (!_results.isClosed) await _results.close();
+    if (!_levels.isClosed) await _levels.close();
   }
 }

@@ -34,6 +34,7 @@ abstract class SpeechEngine {
 
   Future<void> listen({
     required void Function(String words, bool isFinal) onResult,
+    void Function(double level)? onSoundLevel,
     List<String> contextualPhrases,
   });
 
@@ -75,11 +76,13 @@ class PluginSpeechEngine implements SpeechEngine {
   @override
   Future<void> listen({
     required void Function(String words, bool isFinal) onResult,
+    void Function(double level)? onSoundLevel,
     List<String> contextualPhrases = const [],
   }) {
     return _speech.listen(
       onResult: (SpeechRecognitionResult r) =>
           onResult(r.recognizedWords, r.finalResult),
+      onSoundLevelChange: onSoundLevel,
       listenOptions: SpeechListenOptions(
         partialResults: true,
         // False on purpose: a permanent error is reported and this class
@@ -134,6 +137,7 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
   final MicPermission _permission;
 
   final _results = StreamController<SpeechResult>.broadcast();
+  final _levels = StreamController<double>.broadcast();
 
   bool _initialised = false;
   bool _listening = false;
@@ -147,6 +151,23 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
   /// The fragment still being revised.
   String _partial = '';
 
+  /// Which session the results arriving belong to.
+  ///
+  /// Each `listen()` gets a closure carrying the number the session had,
+  /// and a result stamped with a number that is no longer current is
+  /// dropped. That covers a result still in flight when a new session
+  /// opens, and anything arriving after disposal.
+  ///
+  /// It is **not** a complete answer to the engine's last word arriving
+  /// late, and nothing here should be read as one: the plugin holds a
+  /// single handler, so a straggler from one session that arrives after
+  /// the next has begun is delivered through the new session's closure and
+  /// carries its number. What stops that reaching the field is the screen,
+  /// which only writes what it hears while a dictation is open — see
+  /// `AskPage._onHeard`. Here the guarantee is narrower and worth having
+  /// on its own: a session always begins with nothing committed.
+  int _session = 0;
+
   @override
   bool get isAvailable => _initialised;
 
@@ -155,6 +176,9 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
 
   @override
   Stream<SpeechResult> get results => _results.stream;
+
+  @override
+  Stream<double> get soundLevel => _levels.stream;
 
   /// The permission handler, exposed so a screen can offer the one thing
   /// that helps after a permanent refusal.
@@ -204,8 +228,10 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
     _committed = '';
     _partial = '';
     _listening = true;
+    final session = ++_session;
     await _engine.listen(
-      onResult: _onResult,
+      onResult: (words, isFinal) => _onResult(session, words, isFinal),
+      onSoundLevel: (level) => _onSoundLevel(session, level),
       contextualPhrases: contextualPhrases,
     );
   }
@@ -214,6 +240,10 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
   Future<void> stop() async {
     if (!_listening) return;
     _listening = false;
+    // The engine stops reporting loudness the moment it is asked to stop,
+    // so without this the bars would freeze at whatever was said last
+    // rather than settling.
+    if (!_levels.isClosed) _levels.add(0);
     // stop, never cancel: cancel throws away what was said, which to
     // somebody who just finished a sentence is indistinguishable from the
     // app losing it.
@@ -224,15 +254,17 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _session++;
     if (_listening) {
       _listening = false;
       await _engine.cancel();
     }
     await _results.close();
+    await _levels.close();
   }
 
-  void _onResult(String words, bool isFinal) {
-    if (_disposed) return;
+  void _onResult(int session, String words, bool isFinal) {
+    if (_disposed || session != _session) return;
 
     if (isFinal) {
       _committed = _join(_committed, words);
@@ -242,6 +274,19 @@ class DeviceSpeechTranscriber implements SpeechTranscriber {
     }
 
     _emit(SpeechResult(text: _join(_committed, _partial), isFinal: isFinal));
+  }
+
+  /// Android reports the microphone's RMS in roughly [-2, 10] dB and iOS
+  /// something similar; neither is documented as a range anyone can rely
+  /// on. This maps that band onto 0..1 and clamps, which is all a picture
+  /// of loudness needs, and leaves the number itself unused elsewhere so
+  /// nothing can come to depend on the mapping being exact.
+  void _onSoundLevel(int session, double level) {
+    if (_disposed || session != _session) return;
+    const floor = -2.0;
+    const ceiling = 10.0;
+    final scaled = (level - floor) / (ceiling - floor);
+    if (!_levels.isClosed) _levels.add(scaled.clamp(0.0, 1.0));
   }
 
   void _onEngineStatus(String status) {

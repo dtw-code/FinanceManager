@@ -7,10 +7,16 @@
 /// actually doing work.
 ///
 /// This is a deliberately small subset: bold, italic, inline code, bullet
-/// and numbered lines, and blank-line paragraphs. No links, no tables, no
-/// images, no HTML. A model answering a question about money has no use for
-/// them, and every construct supported is one more thing to get wrong while
-/// a half-finished sentence is streaming in.
+/// and numbered lines, blank-line paragraphs, and pipe tables. No links,
+/// no images, no HTML. A model answering a question about money has no use
+/// for them, and every construct supported is one more thing to get wrong
+/// while a half-finished sentence is streaming in.
+///
+/// Tables earned their place by being written whether or not they render.
+/// Asked where the money went, a model lays the tags out in a grid, and
+/// shown as plain text that is a wall of pipes and dashes — the one shape
+/// in an answer that is *less* readable unformatted than prose would have
+/// been. See [answerBlocks].
 ///
 /// Streaming is why the parser is forgiving: text arrives a few characters
 /// at a time, so `**Rs 1,6` is a normal intermediate state. An unclosed
@@ -215,6 +221,108 @@ List<AnswerLine> answerLines(String text) {
   return lines;
 }
 
+/// One row of a table, already split into cells.
+typedef AnswerRow = List<List<AnswerSpan>>;
+
+/// A run of lines that belong together.
+///
+/// Everything is a [AnswerLineBlock] except a table, which cannot be a line
+/// at a time: a grid only makes sense once its rows are read together, and
+/// the column widths come from all of them.
+sealed class AnswerBlock {
+  const AnswerBlock();
+}
+
+class AnswerLineBlock extends AnswerBlock {
+  const AnswerLineBlock(this.line);
+
+  final AnswerLine line;
+}
+
+class AnswerTableBlock extends AnswerBlock {
+  const AnswerTableBlock({required this.rows, required this.hasHeader});
+
+  /// Body rows, with the header first when [hasHeader].
+  final List<AnswerRow> rows;
+
+  /// Whether the first row is a header. A table arriving a line at a time
+  /// has no header until its `|---|---|` rule shows up.
+  final bool hasHeader;
+
+  int get columns =>
+      rows.fold(0, (widest, row) => row.length > widest ? row.length : widest);
+}
+
+/// Whether [line] looks like a row of a pipe table.
+///
+/// A leading pipe is the whole test. Requiring a trailing one as well would
+/// drop every row mid-stream, which is most of them while an answer is
+/// still arriving.
+bool isTableRow(String line) => line.trimLeft().startsWith('|');
+
+/// Whether [line] is the `|---|:--:|` rule under a header.
+bool isTableRule(String line) {
+  final trimmed = line.trim();
+  if (!trimmed.startsWith('|')) return false;
+  return RegExp(r'^\|[\s:|-]+$').hasMatch(trimmed) && trimmed.contains('-');
+}
+
+/// Splits one `| a | b |` row into its cells.
+///
+/// The outer pipes are fences rather than separators, so the empty strings
+/// they produce at either end are dropped — but only those, since a cell
+/// genuinely left blank in the middle is a cell.
+List<String> tableCells(String line) {
+  var text = line.trim();
+  if (text.startsWith('|')) text = text.substring(1);
+  if (text.endsWith('|')) text = text.substring(0, text.length - 1);
+  return [for (final cell in text.split('|')) cell.trim()];
+}
+
+/// Groups [answerLines] into blocks, gathering table rows as they run.
+List<AnswerBlock> answerBlocks(String text) {
+  final blocks = <AnswerBlock>[];
+  final raw = text.split('\n');
+
+  var i = 0;
+  while (i < raw.length) {
+    if (!isTableRow(raw[i])) {
+      blocks.add(AnswerLineBlock(answerLines(raw[i]).single));
+      i += 1;
+      continue;
+    }
+
+    final consumed = <String>[];
+    final rows = <AnswerRow>[];
+    var hasHeader = false;
+    while (i < raw.length && isTableRow(raw[i])) {
+      consumed.add(raw[i]);
+      if (isTableRule(raw[i])) {
+        // The rule is not a row; it says the row above it was a header.
+        hasHeader = rows.isNotEmpty;
+        i += 1;
+        continue;
+      }
+      rows.add([for (final cell in tableCells(raw[i])) answerSpans(cell)]);
+      i += 1;
+    }
+
+    // Not a grid yet: a lone `|`, or one row with a single cell, which is
+    // what the first frames of a table arriving look like. Left as the
+    // text it is, it becomes a table on a later frame.
+    if (rows.isEmpty || (rows.length == 1 && rows.single.length < 2)) {
+      for (final line in consumed) {
+        blocks.add(AnswerLineBlock(AnswerLine(answerSpans(line.trimRight()))));
+      }
+      continue;
+    }
+
+    blocks.add(AnswerTableBlock(rows: rows, hasHeader: hasHeader));
+  }
+
+  return blocks;
+}
+
 /// An answer, formatted.
 class AnswerText extends StatelessWidget {
   const AnswerText(this.text, {super.key, this.style});
@@ -226,7 +334,7 @@ class AnswerText extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final base = style ?? theme.textTheme.bodyMedium ?? const TextStyle();
-    final lines = answerLines(text);
+    final blocks = answerBlocks(text);
 
     TextSpan spanFor(AnswerSpan span) => TextSpan(
       text: span.text,
@@ -241,42 +349,110 @@ class AnswerText extends StatelessWidget {
             ),
     );
 
+    Widget richText(List<AnswerSpan> spans, {TextStyle? override}) => Text.rich(
+      TextSpan(
+        children: [
+          for (final span in spans)
+            if (override == null)
+              spanFor(span)
+            else
+              TextSpan(text: span.text, style: override),
+        ],
+      ),
+    );
+
+    Widget lineWidget(AnswerLine line) {
+      if (line.isBlank) return const SizedBox(height: 8);
+      if (line.kind == AnswerLineKind.paragraph) return richText(line.spans);
+
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 22,
+              child: Text(
+                line.kind == AnswerLineKind.bullet ? '•' : '${line.marker}.',
+                style: base,
+              ),
+            ),
+            Expanded(child: richText(line.spans)),
+          ],
+        ),
+      );
+    }
+
+    /// A grid, sized to its content and scrolled sideways if it does not
+    /// fit.
+    ///
+    /// Horizontal scroll rather than wrapping every cell: these tables are
+    /// money against a label, and a column of figures that wraps mid-number
+    /// stops being a column. A table that fits — which is most of them, at
+    /// three short columns — does not scroll at all.
+    Widget tableWidget(AnswerTableBlock table) {
+      final scheme = theme.colorScheme;
+      final columns = table.columns;
+      final rule = BorderSide(
+        color: scheme.outlineVariant.withValues(alpha: 0.6),
+      );
+      final headerStyle = base.copyWith(
+        fontWeight: FontWeight.w700,
+        color: scheme.onSurfaceVariant,
+      );
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            border: TableBorder(
+              horizontalInside: rule,
+              top: table.hasHeader ? BorderSide.none : rule,
+              bottom: rule,
+            ),
+            children: [
+              for (var r = 0; r < table.rows.length; r++)
+                TableRow(
+                  decoration: table.hasHeader && r == 0
+                      ? BoxDecoration(
+                          border: Border(bottom: rule.copyWith(width: 1.4)),
+                        )
+                      : null,
+                  children: [
+                    // Every row is padded out to the widest, because a
+                    // Table demands square rows and a model writing one
+                    // short row should not take the answer down with it.
+                    for (var c = 0; c < columns; c++)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 6, 16, 6),
+                        child: c < table.rows[r].length
+                            ? richText(
+                                table.rows[r][c],
+                                override: table.hasHeader && r == 0
+                                    ? headerStyle
+                                    : null,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final line in lines)
-          if (line.isBlank)
-            const SizedBox(height: 8)
-          else if (line.kind == AnswerLineKind.paragraph)
-            Text.rich(
-              TextSpan(children: [for (final s in line.spans) spanFor(s)]),
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.only(bottom: 2),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 22,
-                    child: Text(
-                      line.kind == AnswerLineKind.bullet
-                          ? '•'
-                          : '${line.marker}.',
-                      style: base,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(
-                        children: [for (final s in line.spans) spanFor(s)],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        for (final block in blocks)
+          switch (block) {
+            AnswerLineBlock(:final line) => lineWidget(line),
+            AnswerTableBlock() => tableWidget(block),
+          },
       ],
     );
   }

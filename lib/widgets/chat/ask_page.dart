@@ -10,6 +10,7 @@ import 'package:expense_tracker/services/speech/device_transcriber.dart';
 import 'package:expense_tracker/services/speech/speech_transcriber.dart';
 import 'package:expense_tracker/widgets/chat/answer_text.dart';
 import 'package:expense_tracker/widgets/chat/hold_to_talk_button.dart';
+import 'package:expense_tracker/widgets/chat/voice_wave.dart';
 import 'package:expense_tracker/widgets/settings/agent_privacy_page.dart';
 import 'package:expense_tracker/widgets/settings/agent_setup_page.dart';
 
@@ -36,13 +37,19 @@ class AskPage extends StatefulWidget {
     super.key,
     AskController? controller,
     SpeechTranscriber? transcriber,
+    bool? waveAnimates,
   }) : _controller = controller,
-       _transcriber = transcriber;
+       _transcriber = transcriber,
+       _waveAnimates = waveAnimates;
 
   final AskController? _controller;
 
   /// Injected by tests, which have no microphone and want none.
   final SpeechTranscriber? _transcriber;
+
+  /// Passed to [VoiceWave]; false lets a widget test settle, since the
+  /// bars otherwise shift on a timer forever.
+  final bool? _waveAnimates;
 
   @override
   State<AskPage> createState() => _AskPageState();
@@ -96,8 +103,15 @@ class _AskPageState extends State<AskPage> {
   /// The whole session's text replaces what speech put there before, so a
   /// revised guess corrects itself rather than stacking up; anything the
   /// user typed by hand stays in front of it.
+  ///
+  /// Nothing is written unless a dictation is open. The engine delivers
+  /// its last word a moment *after* the finger comes up — which is how the
+  /// end of a sentence survives — and somebody who speaks and sends
+  /// quickly has an empty field by the time it lands. Without this the
+  /// question they just sent reappears underneath it, and then the next
+  /// thing they say is appended to it.
   void _onHeard(String text) {
-    if (text.isEmpty) return;
+    if (!_dictating || text.isEmpty) return;
     _input
       ..text = _typedBefore == null ? text : '${_typedBefore!} $text'
       ..selection = TextSelection.collapsed(offset: _input.text.length);
@@ -107,9 +121,30 @@ class _AskPageState extends State<AskPage> {
   /// adds to a half-typed question rather than wiping it.
   String? _typedBefore;
 
+  /// Whether what the microphone hears still belongs in the field.
+  ///
+  /// Open from the press, and closed by sending rather than by the
+  /// release: see [_onHeard].
+  bool _dictating = false;
+
   void _rememberWhatWasTyped() {
     final typed = _input.text.trim();
     _typedBefore = typed.isEmpty ? null : typed;
+    _dictating = true;
+  }
+
+  /// Ends the dictation, so the field starts empty for the next one.
+  void _forgetDictation() {
+    _dictating = false;
+    _typedBefore = null;
+  }
+
+  /// Whether the microphone is open, as the button reports it.
+  bool _listening = false;
+
+  void _onListening(bool listening) {
+    if (!mounted || _listening == listening) return;
+    setState(() => _listening = listening);
   }
 
   void _sayHint(String hint) {
@@ -143,6 +178,9 @@ class _AskPageState extends State<AskPage> {
     final text = _input.text;
     if (text.trim().isEmpty) return;
     _input.clear();
+    // The question has gone; nothing the microphone says about it belongs
+    // in the field any more.
+    _forgetDictation();
     await _controller.send(text);
   }
 
@@ -374,60 +412,88 @@ class _AskPageState extends State<AskPage> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: Container(
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(26),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 4, 6, 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _input,
-                  minLines: 1,
-                  maxLines: 5,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _send(),
-                  style: theme.textTheme.bodyLarge,
-                  decoration: InputDecoration(
-                    hintText: 'Ask about your money',
-                    hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                      color: scheme.onSurfaceVariant,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // The bars sit above the field rather than in place of it.
+            // Replacing the field is what a chat that shows nothing while
+            // you talk can afford; here the words appear as they are
+            // recognised, and hiding them would cost the one thing this
+            // composer is built around — reading what was heard before
+            // anybody sends it. Opening a row above keeps both.
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.bottomCenter,
+              child: _listening
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+                      child: VoiceWave(
+                        levels: _transcriber.soundLevel,
+                        animate: widget._waveAnimates,
+                      ),
+                    )
+                  : const SizedBox(width: double.infinity),
+            ),
+            Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(26),
+              ),
+              padding: const EdgeInsets.fromLTRB(18, 4, 6, 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _input,
+                      minLines: 1,
+                      maxLines: 5,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _send(),
+                      style: theme.textTheme.bodyLarge,
+                      decoration: InputDecoration(
+                        hintText: 'Ask about your money',
+                        hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          vertical: 12,
+                        ),
+                      ),
                     ),
-                    border: InputBorder.none,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   ),
-                ),
+                  HoldToTalkButton(
+                    transcriber: _transcriber,
+                    enabled: !sending,
+                    onStart: _rememberWhatWasTyped,
+                    onText: _onHeard,
+                    onFailure: (failure) => _saySomethingWentWrong(failure),
+                    onHint: _sayHint,
+                    onListening: _onListening,
+                  ),
+                  const SizedBox(width: 2),
+                  // One button in one place. While a turn is running it is
+                  // the way out of it, because the thing a person wants when
+                  // an answer is going wrong is to stop it, and asking them
+                  // to find a second control to do that is asking too much.
+                  IconButton.filled(
+                    tooltip: sending ? 'Stop' : 'Send',
+                    onPressed: sending
+                        ? (_controller.isStopping ? null : _controller.stop)
+                        : _send,
+                    icon: Icon(
+                      sending ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+                      size: 20,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
               ),
-              HoldToTalkButton(
-                transcriber: _transcriber,
-                enabled: !sending,
-                onStart: _rememberWhatWasTyped,
-                onText: _onHeard,
-                onFailure: (failure) => _saySomethingWentWrong(failure),
-                onHint: _sayHint,
-              ),
-              const SizedBox(width: 2),
-              // One button in one place. While a turn is running it is
-              // the way out of it, because the thing a person wants when
-              // an answer is going wrong is to stop it, and asking them
-              // to find a second control to do that is asking too much.
-              IconButton.filled(
-                tooltip: sending ? 'Stop' : 'Send',
-                onPressed: sending
-                    ? (_controller.isStopping ? null : _controller.stop)
-                    : _send,
-                icon: Icon(
-                  sending ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-                  size: 20,
-                ),
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

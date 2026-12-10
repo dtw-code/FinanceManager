@@ -663,6 +663,194 @@ void main() {
     });
   });
 
+  group('correcting a loan', () {
+    Future<Loan> recordLoan() async {
+      await call('create_loan', {
+        'person_name': 'Rahul',
+        'amount': 3000,
+        'direction': 'lend',
+        'due_date': '2026-12-19',
+      });
+      return (await LoanDb.instance.getLoans()).single;
+    }
+
+    test('a revised amount edits the row and keeps its history', () async {
+      final loan = await recordLoan();
+
+      final data = await call('update_loan', {
+        'loan_id': loan.transId,
+        'amount': 2500,
+      });
+
+      expect(data['saved'], isTrue);
+      expect(gate.pending, isEmpty, reason: 'no card for a correction');
+
+      final after = (await LoanDb.instance.getLoans()).single;
+      expect(after.transId, loan.transId, reason: 'the same row');
+      expect(after.amount, 2500);
+      expect(
+        after.createdAt,
+        loan.createdAt,
+        reason: 'the date the score is reckoned from',
+      );
+    });
+
+    test(
+      'it says what moved, and that the score is worked out again',
+      () async {
+        final loan = await recordLoan();
+
+        final data = await call('update_loan', {
+          'loan_id': loan.transId,
+          'amount': 2500,
+          'due_date': '2026-12-26',
+        });
+
+        final record = (data['record']! as Map).cast<String, Object?>();
+        final changed = (record['changed']! as Map).cast<String, Object?>();
+        expect(changed.keys, containsAll(['amount', 'due_date']));
+        expect((changed['amount']! as Map)['from'], 3000);
+        expect((changed['due_date']! as Map)['to'], '2026-12-26');
+        expect(record['note'], contains('credit score'));
+      },
+    );
+
+    test('the direction can be put the other way round', () async {
+      final loan = await recordLoan();
+
+      await call('update_loan', {
+        'loan_id': loan.transId,
+        'direction': 'borrow',
+      });
+
+      expect((await LoanDb.instance.getLoans()).single.type, LoanType.borrow);
+    });
+
+    test('a correction undoes back to what was there', () async {
+      final loan = await recordLoan();
+      await call('update_loan', {'loan_id': loan.transId, 'amount': 2500});
+
+      final undo = await ActionLog.instance.undo(gate.lastOutcome!.actionId!);
+      expect(undo.ok, isTrue, reason: undo.refusal ?? '');
+
+      expect((await LoanDb.instance.getLoans()).single.amount, 3000);
+    });
+
+    // The score is derived from the loans, so a correction has to move it
+    // back as well, or an undo leaves a score describing a history that is
+    // no longer there.
+    // The score is derived from the loans but stored on the person, so the
+    // recompute has to be inside the correction's own batch. Were it
+    // outside, an undo would put the loan back and leave the score
+    // describing a history that no longer exists.
+    test('the score is recomputed inside the same batch', () async {
+      final loan = await recordLoan();
+      final beforeCount = (await actions()).length;
+
+      await call('update_loan', {'loan_id': loan.transId, 'amount': 2500});
+
+      final written = (await actions()).take(
+        (await actions()).length - beforeCount,
+      );
+      expect(
+        written.map((entry) => entry.toolName),
+        containsAll(['update_loan', 'recompute_credit_score']),
+      );
+      expect(
+        written.map((entry) => entry.batchId).toSet(),
+        hasLength(1),
+        reason: 'one batch, so it undoes as the one thing it was',
+      );
+    });
+
+    test('naming no field is refused rather than written as nothing', () async {
+      final loan = await recordLoan();
+      final error = await failing('update_loan', {'loan_id': loan.transId});
+      expect(error.code, 'invalid_argument');
+    });
+
+    test('a correction to what is already there changes nothing', () async {
+      final loan = await recordLoan();
+      final data = await call('update_loan', {
+        'loan_id': loan.transId,
+        'amount': 3000,
+      });
+
+      expect(data['already_done'], isTrue);
+      expect(data['saved'], isNull);
+    });
+
+    test('an id that is not there says where to find one', () async {
+      final error = await failing('update_loan', {
+        'loan_id': 'nope',
+        'amount': 2500,
+      });
+      expect(error.code, 'not_found');
+      expect(error.message, contains('get_loans'));
+    });
+
+    // Moving a loan to somebody else registers a person and rescores two of
+    // them, which is reach into rows the user cannot see. It is refused by
+    // name rather than ignored, so the model cannot report a move it did
+    // not make.
+    test('it will not move a loan to another person', () async {
+      final loan = await recordLoan();
+      final error = await failing('update_loan', {
+        'loan_id': loan.transId,
+        'person_name': 'Yadav',
+      });
+
+      expect(error.code, 'invalid_argument');
+      expect(error.field, 'person_name');
+      expect(error.message, contains('merge_people'));
+      expect((await LoanDb.instance.getPeople()), hasLength(1));
+    });
+
+    // The boundary is the day the loan was made, not today: a loan
+    // recorded a while ago can honestly be corrected to a term that has
+    // already passed, which is why this guard is looser than create_loan's.
+    // Both cases are pinned to the row's own created date, since that is
+    // what the rule is actually about.
+    test('a due date before the loan was made is refused', () async {
+      final loan = await recordLoan();
+      final madeOn = loan.createdAt;
+      final error = await failing('update_loan', {
+        'loan_id': loan.transId,
+        'due_date': isoDay(madeOn.subtract(const Duration(days: 1))),
+      });
+
+      expect(error.code, 'invalid_argument');
+      expect(error.field, 'due_date');
+    });
+
+    test('a term that has already run out is allowed', () async {
+      final loan = await recordLoan();
+      final madeOn = DateTime(
+        loan.createdAt.year,
+        loan.createdAt.month,
+        loan.createdAt.day,
+      );
+
+      await call('update_loan', {
+        'loan_id': loan.transId,
+        'due_date': isoDay(madeOn),
+      });
+
+      expect((await LoanDb.instance.getLoans()).single.dueDate, madeOn);
+    });
+
+    test('a settled loan can be corrected as well', () async {
+      final loan = await recordLoan();
+      await call('mark_loan_settled', {'loan_id': loan.transId});
+
+      await call('update_loan', {'loan_id': loan.transId, 'amount': 2500});
+
+      final after = (await LoanDb.instance.getLoans(pendingOnly: false)).single;
+      expect(after.amount, 2500);
+      expect(after.isCompleted, isTrue, reason: 'still settled');
+    });
+  });
+
   group('the composites', () {
     Future<List<String>> seedImports(int count) async {
       final ids = <String>[];
@@ -1000,7 +1188,7 @@ void main() {
         for (final tool in registry.tools)
           if (tool.kind == ToolKind.write) tool.name,
       ];
-      expect(writes, hasLength(9));
+      expect(writes, hasLength(10));
 
       final direct = writes
           .where((name) => approvalFor(name) == WriteApproval.direct)
@@ -1009,7 +1197,7 @@ void main() {
           .where((name) => approvalFor(name) == WriteApproval.confirmed)
           .toSet();
 
-      expect(direct, hasLength(7));
+      expect(direct, hasLength(8));
       expect(confirmed, hasLength(2));
       expect(direct.intersection(confirmed), isEmpty);
     });
@@ -1020,6 +1208,7 @@ void main() {
         'update_expense',
         'create_recurring',
         'create_loan',
+        'update_loan',
         'split_expense',
         'mark_recurring_paid',
         'mark_loan_settled',

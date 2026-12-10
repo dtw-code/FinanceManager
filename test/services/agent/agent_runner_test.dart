@@ -912,8 +912,9 @@ void main() {
       ];
       expect(names, contains('create_expense'));
       expect(names, contains('update_expense'));
+      expect(names, contains('update_loan'));
       expect(names, contains('split_expense'));
-      expect(names, hasLength(34));
+      expect(names, hasLength(35));
     });
 
     test('the model adding one writes it and is told so', () async {

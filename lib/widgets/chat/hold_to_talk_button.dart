@@ -35,6 +35,7 @@ class HoldToTalkButton extends StatefulWidget {
     required this.onFailure,
     this.onStart,
     this.onHint,
+    this.onListening,
     this.enabled = true,
     this.animate,
     this.clock = DateTime.now,
@@ -55,6 +56,10 @@ class HoldToTalkButton extends StatefulWidget {
   /// The user tapped when they needed to hold. Not a failure: nothing went
   /// wrong, they just have not been told how it works yet.
   final void Function(String hint)? onHint;
+
+  /// Whether the microphone is open, for a screen that shows it somewhere
+  /// bigger than this button.
+  final void Function(bool listening)? onListening;
 
   final bool enabled;
 
@@ -80,6 +85,14 @@ class _HoldToTalkButtonState extends State<HoldToTalkButton> {
 
   bool _listening = false;
 
+  /// Sets [_listening] and tells the screen, so the two can never disagree
+  /// about whether the microphone is open.
+  void _setListening(bool listening) {
+    if (_listening == listening) return;
+    setState(() => _listening = listening);
+    widget.onListening?.call(listening);
+  }
+
   /// Set when a press turns out to have been a tap, so the "heard nothing"
   /// that follows is reported as the hint instead of as a failure.
   bool _wasTap = false;
@@ -103,7 +116,7 @@ class _HoldToTalkButtonState extends State<HoldToTalkButton> {
 
   void _onError(Object error) {
     if (!mounted) return;
-    setState(() => _listening = false);
+    _setListening(false);
 
     if (error is! SpeechException) return;
 
@@ -124,7 +137,7 @@ class _HoldToTalkButtonState extends State<HoldToTalkButton> {
     _wasTap = false;
     _pressedAt = widget.clock();
     widget.onStart?.call();
-    setState(() => _listening = true);
+    _setListening(true);
     HapticFeedback.mediumImpact();
 
     try {
@@ -132,7 +145,7 @@ class _HoldToTalkButtonState extends State<HoldToTalkButton> {
     } on SpeechException catch (failure) {
       if (!mounted) return;
       _held = false;
-      setState(() => _listening = false);
+      _setListening(false);
       widget.onFailure(failure);
       return;
     }
@@ -163,7 +176,7 @@ class _HoldToTalkButtonState extends State<HoldToTalkButton> {
     // losing it.
     await widget.transcriber.stop();
     if (!mounted) return;
-    setState(() => _listening = false);
+    _setListening(false);
   }
 
   @override

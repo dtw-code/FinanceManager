@@ -2137,11 +2137,109 @@ person it came from has a different history now too. The return date is
 not on the form: settling sets it and reopening clears it, and a second
 way to say the same thing is a way for the two to disagree.
 
+### The agent can correct a loan too
+
+Added straight after the rest: `update_loan` takes the id from
+`get_loans` and any of amount, direction or due date, and reads like
+`update_expense` on purpose.
+
+Two differences, both from what a loan is rather than from taste. **Who
+a loan is with cannot be changed here** — moving a record can register a
+new person and changes the credit score of two of them, which is the
+reach into rows the user cannot see that `write_gate.dart` keeps behind
+a card. Refusing it by name is what keeps this tool on the direct side
+of the line, and the refusal points at the screen, or at `merge_people`
+when the same person was recorded twice. **A due date that has already
+passed is allowed**, unlike `create_loan`, because a loan recorded weeks
+ago can honestly be corrected to a term that has been and gone; what is
+refused is a due date before the loan existed, which is not a term
+anybody agreed to. The boundary is the row's own created date, which is
+also what the tests pin to.
+
+The credit score is recomputed inside the correction's batch, so an undo
+puts the score back along with the row. The preview says so, because the
+number beside that name may be different afterwards and nothing else on
+the card would explain it.
+
 ### Carried forward
 
-- **The agent still cannot correct a loan.** The screen can; there is no
-  `update_loan` tool. The gap is deliberate for now — nobody has asked
-  the agent to fix a loan out loud.
+- **`Loan.create` stamps `created_at` from the wall clock**, not from the
+  injected clock the tools use, so a test on a fixed date sees a loan
+  made "today" in real time. Nothing is wrong today — the guard compares
+  a due date against the row's own created date, which is self-consistent
+  — but a test that mixes the two clocks is measuring something it did not
+  mean to.
+
+---
+
+## C11.8 — Tables, a field that starts empty, and the bars — **done**
+
+**Goal.** Three things from using the chat on a phone.
+
+### A breakdown written as a table, rendered as one
+
+Asked where the money went, the model lays the tags out in a pipe table —
+it does this whether or not anything renders it. `answer_text.dart`
+supported bold, italic, code, bullets and headings and deliberately not
+tables, so the answer arrived as a wall of pipes and dashes: the one
+shape in an answer that is *less* readable unformatted than the prose it
+replaced.
+
+`answerBlocks` groups consecutive `|` lines into an `AnswerTableBlock`
+and leaves everything else a line. The `|---|` rule is not a row; it is
+what says the row above it was a header. Grids scroll sideways rather
+than wrapping, because these are figures against a label and a column
+that wraps mid-number stops being a column. Short rows are padded out
+instead of taken as an error, and a table that is not a grid yet — a lone
+`|`, the first frames of one arriving — stays text until it is, so
+nothing flickers between shapes while an answer streams.
+
+### The field starts empty for a new dictation
+
+What happened: speak a question, send it, speak the next one, and the
+previous question was sitting in front of it.
+
+The engine delivers its last word a moment *after* the finger comes up —
+that is how the end of a sentence survives a release — and somebody who
+speaks and sends quickly has an empty field by the time it lands. The
+page wrote it back in. Then the next press read the field, found the old
+question there, and treated it as something typed by hand to speak after.
+
+So a dictation is now a thing with a beginning and an end. It opens on
+the press and closes when the question is **sent**, not when the button
+is released, which is what lets the trailing result through while
+refusing the one that arrives after the field has been cleared.
+
+The transcriber stamps each session and drops a result carrying a number
+that is no longer current. That is worth having — a session always begins
+with nothing committed — but it is not the fix and is commented as not
+being one: the plugin holds a single handler, so a straggler arriving
+after the next session has begun comes through the new session's closure
+and cannot be told apart there. The screen is where it is caught.
+
+### Bars while the microphone is open
+
+The one question somebody has while holding the button is whether the
+thing is hearing them, and the words cannot answer it: they arrive a
+second late, and not at all until the sentence lands.
+
+`VoiceWave` draws the last thirty-odd loudness samples as bars, newest on
+the right. Two decisions carry it. **The row shifts on a timer, not on
+the engine's reports** — Android sends a level a few times a second and
+stops sending while somebody pauses for breath, so driven off the stream
+the row would stutter and then freeze, which reads as the microphone
+having died. **The newest bar has a floor**, so silence is a thin line
+rather than nothing.
+
+It sits above the field rather than in place of it. Replacing the field
+is what a composer that shows nothing while you talk can afford; this one
+fills with words as they are recognised, and hiding them would cost the
+thing the composer is built around — reading what was heard before
+anybody sends it.
+
+The loudness is the platform's own RMS mapped onto 0..1 and clamped. It
+is a picture and nothing is measured with it, which is why the mapping
+lives in one place and the number is not used anywhere else.
 
 ---
 

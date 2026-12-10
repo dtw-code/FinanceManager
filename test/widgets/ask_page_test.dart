@@ -12,6 +12,7 @@ import 'package:expense_tracker/services/agent/write_gate.dart';
 import 'package:expense_tracker/services/speech/speech_transcriber.dart';
 import 'package:expense_tracker/widgets/chat/ask_page.dart';
 import 'package:expense_tracker/widgets/chat/hold_to_talk_button.dart';
+import 'package:expense_tracker/widgets/chat/voice_wave.dart';
 
 import '../services/agent/ask_controller_test.dart' as stubs;
 
@@ -673,7 +674,13 @@ void main() {
             );
       await tester.pumpWidget(
         MaterialApp(
-          home: AskPage(controller: controller, transcriber: speech),
+          home: AskPage(
+            controller: controller,
+            transcriber: speech,
+            // The bars shift on a timer; a tree with one running never
+            // settles.
+            waveAnimates: false,
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -694,6 +701,61 @@ void main() {
       await gesture.up();
       await tester.pump();
     }
+
+    // The engine's last word lands a moment after the finger comes up, so
+    // somebody who speaks and sends quickly has an empty field by the time
+    // it arrives. It used to be written back in, and then the next thing
+    // they said was appended to the question they had already sent.
+    testWidgets('a late result does not refill a field already sent', (
+      tester,
+    ) async {
+      await openWithSpeech(tester);
+
+      await speak(tester, () => speech.say('what did I spend on food'));
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+      // Android delivering the final result it was still working on.
+      speech.say('what did I spend on food', isFinal: true);
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    });
+
+    testWidgets('a new dictation starts from an empty field', (tester) async {
+      await openWithSpeech(tester);
+
+      await speak(tester, () => speech.say('what did I spend on food'));
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      speech.say('what did I spend on food', isFinal: true);
+      await tester.pumpAndSettle();
+
+      await speak(tester, () => speech.say('and on travel'));
+
+      expect(tester.widget<TextField>(field).controller!.text, 'and on travel');
+    });
+
+    testWidgets('the bars show while the microphone is open', (tester) async {
+      await openWithSpeech(tester);
+
+      expect(find.byType(VoiceWave), findsNothing);
+
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byType(HoldToTalkButton)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(VoiceWave), findsOneWidget);
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(VoiceWave), findsNothing);
+    });
 
     testWidgets('the composer offers a microphone', (tester) async {
       await openWithSpeech(tester);
@@ -865,6 +927,11 @@ class _FakeSpeech implements SpeechTranscriber {
   @override
   Stream<SpeechResult> get results => _results.stream;
 
+  final _levels = StreamController<double>.broadcast();
+
+  @override
+  Stream<double> get soundLevel => _levels.stream;
+
   @override
   Future<void> start({List<String> contextualPhrases = const []}) async {}
 
@@ -874,5 +941,6 @@ class _FakeSpeech implements SpeechTranscriber {
   @override
   Future<void> dispose() async {
     if (!_results.isClosed) await _results.close();
+    if (!_levels.isClosed) await _levels.close();
   }
 }

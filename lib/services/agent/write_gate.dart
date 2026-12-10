@@ -64,6 +64,11 @@ const writesThatRunAtOnce = <String>{
   // undo puts the old values back. Asking for a card here would make
   // fixing a figure slower than recording it wrongly was.
   'update_expense',
+  // The same, on the loan book. It stays on this side of the line because
+  // it cannot move a loan to another person: that would register a person
+  // and rescore two of them, which is reach into rows the user cannot see.
+  // See UpdateLoanTool.
+  'update_loan',
   'create_recurring',
   'create_loan',
   // One batch: the user's share as an expense, everyone else's as loans,
