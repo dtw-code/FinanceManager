@@ -94,7 +94,11 @@ void main() {
   });
 
   /// Builds a runner whose transport replies with [script] in order.
-  AgentRunner runnerWith(List<String> script, {int maxRounds = 8}) {
+  AgentRunner runnerWith(
+    List<String> script, {
+    int maxRounds = 8,
+    DateTime Function()? clock,
+  }) {
     var index = 0;
     final client = OpenRouterClient(
       log: log,
@@ -118,6 +122,7 @@ void main() {
       log: log,
       sessionId: 'et-test-session',
       maxRounds: maxRounds,
+      clock: clock,
     );
   }
 
@@ -192,7 +197,10 @@ void main() {
           bodiesSent.add((jsonDecode(request.body) as Map).cast());
           index++;
           if (index == stopOn) runner!.stop();
-          return http.Response(script[(index - 1).clamp(0, script.length - 1)], 200);
+          return http.Response(
+            script[(index - 1).clamp(0, script.length - 1)],
+            200,
+          );
         }),
       );
       return runner = AgentRunner(
@@ -221,26 +229,29 @@ void main() {
       ],
     );
 
-    test('it ends on the round it was stopped in, running no more tools', () async {
-      final runner = runnerStoppingOn(1, [
-        asksForATool,
-        turnBody(
-          stopReason: 'end_turn',
-          content: [
-            {'type': 'text', 'text': 'One month has data.'},
-          ],
-        ),
-      ]);
+    test(
+      'it ends on the round it was stopped in, running no more tools',
+      () async {
+        final runner = runnerStoppingOn(1, [
+          asksForATool,
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'One month has data.'},
+            ],
+          ),
+        ]);
 
-      final turn = await runner.ask('What did I spend?');
+        final turn = await runner.ask('What did I spend?');
 
-      expect(turn.stopReason, 'stopped');
-      expect(turn.rounds, 1);
-      // The second round is the point: a stop that still went and fetched
-      // things would not be a stop.
-      expect(bodiesSent, hasLength(1));
-      expect(turn.toolCalls, isEmpty);
-    });
+        expect(turn.stopReason, 'stopped');
+        expect(turn.rounds, 1);
+        // The second round is the point: a stop that still went and fetched
+        // things would not be a stop.
+        expect(bodiesSent, hasLength(1));
+        expect(turn.toolCalls, isEmpty);
+      },
+    );
 
     test('what had been written is kept, and marked as cut short', () async {
       final runner = runnerStoppingOn(1, [asksForATool]);
@@ -271,27 +282,32 @@ void main() {
       expect(turn.text, 'Stopped.');
     });
 
-    test('the next question still goes out on an alternating transcript', () async {
-      final runner = runnerStoppingOn(1, [
-        asksForATool,
-        turnBody(
-          stopReason: 'end_turn',
-          content: [
-            {'type': 'text', 'text': 'Rs 60.'},
-          ],
-        ),
-      ]);
+    test(
+      'the next question still goes out on an alternating transcript',
+      () async {
+        final runner = runnerStoppingOn(1, [
+          asksForATool,
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'Rs 60.'},
+            ],
+          ),
+        ]);
 
-      await runner.ask('What did I spend?');
-      await runner.ask('And on food?');
+        await runner.ask('What did I spend?');
+        await runner.ask('And on food?');
 
-      // A half-finished turn left behind would be an assistant tool_use
-      // with no results, and every later question would be refused.
-      final messages = bodiesSent.last['messages']! as List;
-      final roles = [for (final message in messages) (message as Map)['role']];
-      expect(roles, ['user', 'assistant', 'user']);
-      expect(roles, isNot(contains(null)));
-    });
+        // A half-finished turn left behind would be an assistant tool_use
+        // with no results, and every later question would be refused.
+        final messages = bodiesSent.last['messages']! as List;
+        final roles = [
+          for (final message in messages) (message as Map)['role'],
+        ];
+        expect(roles, ['user', 'assistant', 'user']);
+        expect(roles, isNot(contains(null)));
+      },
+    );
 
     test('the stop does not carry over to the next question', () async {
       final runner = runnerStoppingOn(1, [
@@ -895,8 +911,9 @@ void main() {
           (tool as Map)['name'],
       ];
       expect(names, contains('create_expense'));
+      expect(names, contains('update_expense'));
       expect(names, contains('split_expense'));
-      expect(names, hasLength(33));
+      expect(names, hasLength(34));
     });
 
     test('the model adding one writes it and is told so', () async {
@@ -1405,10 +1422,40 @@ void main() {
       await runner.ask('Should I buy Reliance shares?');
 
       final system = (bodiesSent.single['system']! as List).single as Map;
-      expect(system['text'], AgentRunner.systemPrompt);
+      expect(system['text'], startsWith(AgentRunner.systemPrompt));
       for (final message in bodiesSent.single['messages']! as List) {
         expect((message as Map)['content'], isNot(AgentRunner.systemPrompt));
       }
+    });
+
+    // The model has no clock. Without being told the date it answers "in a
+    // week" with a date from whenever it was trained, which is how a loan
+    // recorded today acquired a due date in the previous year.
+    test(
+      'the prompt ends with today, so a relative date can be worked out',
+      () async {
+        final runner = runnerWith([
+          turnBody(
+            stopReason: 'end_turn',
+            content: [
+              {'type': 'text', 'text': 'Fine.'},
+            ],
+          ),
+        ], clock: () => DateTime(2025, 3, 7, 11, 30));
+
+        await runner.ask('What is due next week?');
+
+        final system = (bodiesSent.single['system']! as List).single as Map;
+        expect(system['text'], contains('Today is 2025-03-07, a Friday.'));
+        expect(system['text'], contains('YYYY-MM-DD'));
+      },
+    );
+
+    test('the dated line names the weekday', () {
+      expect(
+        AgentRunner.datedLine(DateTime(2026, 12, 10)),
+        startsWith('Today is 2026-12-10, a Thursday.'),
+      );
     });
   });
 }

@@ -5,15 +5,30 @@ import 'package:expense_tracker/models/expense.dart' show formatter;
 import 'package:expense_tracker/models/loan.dart';
 import 'package:expense_tracker/models/person.dart';
 
-/// Bottom sheet for recording a borrow or lend transaction.
+/// Bottom sheet for recording or correcting a borrow or lend transaction.
 ///
 /// The due date defaults to one week from today and the person field suggests
 /// names already stored in the `people` table.
+///
+/// With [loanToEdit] it is the same sheet with the values already in it, so
+/// correcting a transaction is the form that recorded it rather than a
+/// second screen that has to be kept in step. A settled transaction's
+/// return date is not on the form: it is set by settling and cleared by
+/// reopening, and a field for it here would be a second way to say the same
+/// thing.
 class NewLoan extends StatefulWidget {
-  const NewLoan({super.key, required this.repository, this.knownPeople = const []});
+  const NewLoan({
+    super.key,
+    required this.repository,
+    this.knownPeople = const [],
+    this.loanToEdit,
+  });
 
   final LoanRepository repository;
   final List<Person> knownPeople;
+
+  /// The transaction being corrected, or null when recording a new one.
+  final Loan? loanToEdit;
 
   @override
   State<NewLoan> createState() => _NewLoanState();
@@ -28,15 +43,24 @@ class _NewLoanState extends State<NewLoan> {
   LoanType _type = LoanType.lend;
   var _isSaving = false;
 
+  Loan? get _editing => widget.loanToEdit;
+  bool get _isEditing => _editing != null;
+
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _dueDate = DateTime(
-      now.year,
-      now.month,
-      now.day,
-    ).add(kDefaultLoanTerm);
+    final editing = _editing;
+    if (editing != null) {
+      _dueDate = editing.dueDate;
+      _type = editing.type;
+      _nameController.text = editing.personName;
+      _amountController.text = editing.amount.toStringAsFixed(
+        editing.amount == editing.amount.roundToDouble() ? 0 : 2,
+      );
+    } else {
+      final now = DateTime.now();
+      _dueDate = DateTime(now.year, now.month, now.day).add(kDefaultLoanTerm);
+    }
     _dateController.text = formatter.format(_dueDate);
   }
 
@@ -50,10 +74,14 @@ class _NewLoanState extends State<NewLoan> {
 
   Future<void> _presentDatePicker() async {
     final now = DateTime.now();
+    // A transaction being corrected may already be well overdue, so the
+    // window has to reach back past its own due date or the picker would
+    // open unable to show the date it is showing.
+    final earliest = DateTime(now.year - 1, now.month, now.day);
     final picked = await showDatePicker(
       context: context,
       initialDate: _dueDate,
-      firstDate: DateTime(now.year - 1, now.month, now.day),
+      firstDate: _dueDate.isBefore(earliest) ? _dueDate : earliest,
       lastDate: DateTime(now.year + 5, now.month, now.day),
     );
     if (picked == null) return;
@@ -95,14 +123,23 @@ class _NewLoanState extends State<NewLoan> {
 
     setState(() => _isSaving = true);
     try {
-      final created = await widget.repository.createLoan(
-        personName: name,
-        amount: amount,
-        type: _type,
-        dueDate: _dueDate,
-      );
+      final editing = _editing;
+      final saved = editing == null
+          ? await widget.repository.createLoan(
+              personName: name,
+              amount: amount,
+              type: _type,
+              dueDate: _dueDate,
+            )
+          : await widget.repository.updateLoan(
+              editing,
+              personName: name,
+              amount: amount,
+              type: _type,
+              dueDate: _dueDate,
+            );
       if (!mounted) return;
-      Navigator.pop(context, created);
+      Navigator.pop(context, saved);
     } catch (_) {
       if (!mounted) return;
       setState(() => _isSaving = false);
@@ -164,7 +201,7 @@ class _NewLoanState extends State<NewLoan> {
               ),
             ),
             Text(
-              'Add borrow / lend',
+              _isEditing ? 'Edit borrow / lend' : 'Add borrow / lend',
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
@@ -219,10 +256,7 @@ class _NewLoanState extends State<NewLoan> {
               controller: _nameController,
               maxLength: 50,
               textCapitalization: TextCapitalization.words,
-              decoration: decoration(
-                label: 'Name',
-                hint: 'e.g. Rahul, Mom',
-              ),
+              decoration: decoration(label: 'Name', hint: 'e.g. Rahul, Mom'),
             ),
             if (widget.knownPeople.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -265,10 +299,7 @@ class _NewLoanState extends State<NewLoan> {
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
-                    decoration: decoration(
-                      label: 'Amount',
-                      prefixText: 'Rs ',
-                    ),
+                    decoration: decoration(label: 'Amount', prefixText: 'Rs '),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -308,7 +339,13 @@ class _NewLoanState extends State<NewLoan> {
                             ),
                           )
                         : const Icon(Icons.check_rounded, size: 20),
-                    label: Text(_isSaving ? 'Saving...' : 'Save transaction'),
+                    label: Text(
+                      _isSaving
+                          ? 'Saving...'
+                          : _isEditing
+                          ? 'Save changes'
+                          : 'Save transaction',
+                    ),
                   ),
                 ),
               ],

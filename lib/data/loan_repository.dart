@@ -163,6 +163,75 @@ class LoanRepository {
     });
   }
 
+  /// Corrects a transaction that is already recorded.
+  ///
+  /// Everything on it can be wrong — the amount, the direction, the due
+  /// date, and who it was with — and before this the only way to fix any of
+  /// them was to delete the row and type it again, which loses the created
+  /// date and the person's history along with it.
+  ///
+  /// Three things can move, so they share one batch and undo together: the
+  /// person, if the name now belongs to somebody else or to nobody yet; the
+  /// loan; and the credit score of everyone involved, which is derived from
+  /// the loans and would otherwise describe a history that has changed.
+  Future<Loan> updateLoan(
+    Loan loan, {
+    required String personName,
+    required double amount,
+    required LoanType type,
+    required DateTime dueDate,
+  }) {
+    return _log.batch(() async {
+      final trimmed = personName.trim();
+      var personId = loan.personId;
+      var resolvedName = loan.personName;
+
+      if (trimmed.toLowerCase() != loan.personName.trim().toLowerCase()) {
+        // Inside a batch the read has to use the open transaction.
+        final existing = await _db.findPersonByName(
+          trimmed,
+          executor: ActionLog.currentExecutor,
+        );
+        final person = existing ?? Person.create(trimmed);
+        if (existing == null) {
+          await _log.record(
+            toolName: 'create_person',
+            summary: 'Added ${person.name} to people',
+            table: ActionLog.tablePeople,
+            ids: [person.personId],
+            mutate: (txn) => _db.insertPerson(person, executor: txn),
+          );
+        }
+        personId = person.personId;
+        resolvedName = person.name;
+      }
+
+      final updated = loan.copyWith(
+        personId: personId,
+        personName: resolvedName,
+        amount: amount,
+        type: type,
+        dueDate: dueDate,
+      );
+
+      await _log.record(
+        toolName: 'update_loan',
+        summary: 'Edited ${rupees(amount)} with $resolvedName',
+        table: ActionLog.tableLoans,
+        ids: [loan.transId],
+        mutate: (txn) => _db.updateLoan(updated, executor: txn),
+      );
+
+      await _rescore(personId, resolvedName);
+      // The person it used to be with has one fewer record, so their score
+      // is no longer the one the merged history gives.
+      if (personId != loan.personId) {
+        await _rescore(loan.personId, loan.personName);
+      }
+      return updated;
+    });
+  }
+
   /// Settles a transaction and refreshes the person's credit score.
   Future<Loan> markComplete(Loan loan, {DateTime? returnedOn}) {
     return _log.batch(() async {

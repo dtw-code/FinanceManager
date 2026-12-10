@@ -397,6 +397,52 @@ void main() {
       // One bubble, not the partial and the finished one together.
       expect(find.textContaining('Rs 1,615'), findsOneWidget);
     });
+
+    // The answer being written grows a line at a time. While it sat below
+    // the list as a fixed child of the screen's column there was nowhere
+    // for it to grow into once the keyboard had taken half the screen, so
+    // a turn watched with the keyboard up overflowed for as long as the
+    // words kept arriving.
+    testWidgets('a long answer with the keyboard up does not overflow', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      // What a keyboard takes on a small phone.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      addTearDown(tester.view.reset);
+
+      final runner = _SlowRunner();
+      final controller = AskController(
+        conversation: Conversation(
+          store: store,
+          conversationId: 'conv-1',
+          clock: () => DateTime(2026, 12, 12, 10),
+        ),
+        runner: runner,
+      );
+      await open(tester, controller);
+
+      final sending = controller.send('Where did my money go this month?');
+      await tester.pump();
+
+      for (var lines = 1; lines <= 30; lines++) {
+        runner.write(
+          List.filled(lines, 'Groceries took Rs 1,615 of it.').join(' '),
+        );
+        await tester.pump();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'overflowed at $lines lines of answer',
+        );
+      }
+
+      runner.finish('Groceries, mostly.');
+      await sending;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('the thread list', () {

@@ -186,6 +186,130 @@ void main() {
     });
   });
 
+  // "It was 20, not 25." Before update_expense the only answer was to undo
+  // the row and record it again, which is two steps to fix one field.
+  group('correcting a record the user just made', () {
+    Future<String> recordChai() async {
+      await call('create_expense', {
+        'title': 'Munch',
+        'amount': 25,
+        'tag_id': 'tag_food',
+      });
+      final all = await ExpenseRepository().loadAllExpenses();
+      return all.single.id;
+    }
+
+    test('a revised amount edits the row instead of adding one', () async {
+      final id = await recordChai();
+
+      final data = await call('update_expense', {
+        'expense_id': id,
+        'amount': 20,
+      });
+
+      expect(data['saved'], isTrue);
+      expect(gate.pending, isEmpty, reason: 'no card for a correction');
+      expect(await expenseCount(), 1, reason: 'edited, not added');
+
+      final all = await ExpenseRepository().loadAllExpenses();
+      expect(all.single.amount, 20);
+      expect(all.single.id, id, reason: 'the same row');
+      expect(all.single.title, 'Munch', reason: 'what was not named stays');
+    });
+
+    test('it says what moved, so the answer can name the old figure', () async {
+      final id = await recordChai();
+
+      final data = await call('update_expense', {
+        'expense_id': id,
+        'amount': 20,
+      });
+
+      final changed = ((data['record']! as Map)['changed']! as Map)
+          .cast<String, Object?>();
+      expect(changed.keys, ['amount']);
+      final amount = (changed['amount']! as Map).cast<String, Object?>();
+      expect(amount['from'], 25);
+      expect(amount['to'], 20);
+    });
+
+    test('a correction undoes back to what was there', () async {
+      final id = await recordChai();
+      await call('update_expense', {'expense_id': id, 'amount': 20});
+
+      final outcome = gate.lastOutcome!;
+      await ActionLog.instance.undo(outcome.actionId!);
+
+      final all = await ExpenseRepository().loadAllExpenses();
+      expect(all.single.amount, 25);
+    });
+
+    test('every field can be corrected at once', () async {
+      final id = await recordChai();
+
+      await call('update_expense', {
+        'expense_id': id,
+        'title': 'Munch bar',
+        'amount': 20,
+        'tag_id': 'tag_travel',
+        'date': '2026-12-10',
+      });
+
+      final expense = (await ExpenseRepository().loadAllExpenses()).single;
+      expect(expense.title, 'Munch bar');
+      expect(expense.amount, 20);
+      expect(expense.tagId, 'tag_travel');
+      expect(expense.date, DateTime(2026, 12, 10));
+    });
+
+    test('naming no field is refused rather than written as nothing', () async {
+      final id = await recordChai();
+      final error = await failing('update_expense', {'expense_id': id});
+      expect(error.code, 'invalid_argument');
+    });
+
+    test('an id that is not there says where to find one', () async {
+      final error = await failing('update_expense', {
+        'expense_id': 'nope',
+        'amount': 20,
+      });
+      expect(error.code, 'not_found');
+      expect(error.message, contains('query_expenses'));
+    });
+
+    test('a tag that does not exist is refused', () async {
+      final id = await recordChai();
+      final error = await failing('update_expense', {
+        'expense_id': id,
+        'tag_id': 'tag_nope',
+      });
+      expect(error.code, 'not_found');
+      expect(error.field, 'tag_id');
+    });
+
+    test('a correction to what is already there changes nothing', () async {
+      final id = await recordChai();
+      final data = await call('update_expense', {
+        'expense_id': id,
+        'amount': 25,
+      });
+
+      expect(data['already_done'], isTrue);
+      expect(data['saved'], isNull);
+      expect((await actions()).length, 1, reason: 'nothing was written');
+    });
+
+    test('a future date is refused and today is named', () async {
+      final id = await recordChai();
+      final error = await failing('update_expense', {
+        'expense_id': id,
+        'date': '2027-01-01',
+      });
+      expect(error.code, 'invalid_argument');
+      expect(error.message, contains('2026-12-12'));
+    });
+  });
+
   group('a pile of records still waits for the user', () {
     /// A bulk re-tag: it reaches rows the user is not looking at, so it is
     /// the kind that asks first.
@@ -417,6 +541,22 @@ void main() {
       final saved = await RecurringExpenseDb.instance.getAll();
       expect(saved.single.name, 'Netflix');
       expect((await actions()).first.actor, ActionActor.agent);
+    });
+
+    // The model has no clock of its own. Told the wrong year it produces a
+    // plausible-looking date, and the loan lands months overdue with
+    // nobody told, so the refusal names today for it to correct itself by.
+    test('a loan cannot already be due the day it is recorded', () async {
+      final error = await failing('create_loan', {
+        'person_name': 'Ramesh',
+        'amount': 2000,
+        'direction': 'lend',
+        'due_date': '2025-12-22',
+      });
+
+      expect(error.code, 'invalid_argument');
+      expect(error.field, 'due_date');
+      expect(error.message, contains('2026-12-12'));
     });
 
     test('a loan says whether the person is new', () async {
@@ -680,6 +820,48 @@ void main() {
         expect(await LoanDb.instance.getLoans(), isEmpty);
       });
 
+      // The reported failure: a bill split today with "pay me back in a
+      // week" acquired a return date in the previous year, because the
+      // model had no idea what year it was.
+      test('a return date before the bill is refused', () async {
+        final error = await failing('split_expense', {
+          'title': 'Pizza',
+          'total_amount': 194,
+          'tag_id': 'tag_food',
+          'shares': [
+            {'person_name': 'Rahul', 'amount': 65},
+            {'person_name': 'Yadav', 'amount': 65},
+          ],
+          'due_date': '2025-08-19',
+        });
+
+        expect(error.code, 'invalid_argument');
+        expect(error.field, 'due_date');
+        expect(error.message, contains('2026-12-12'));
+      });
+
+      test('a week out from today is taken as given', () async {
+        final data = await call('split_expense', {
+          'title': 'Pizza',
+          'total_amount': 194,
+          'tag_id': 'tag_food',
+          'shares': [
+            {'person_name': 'Rahul', 'amount': 65},
+            {'person_name': 'Yadav', 'amount': 65},
+          ],
+          'due_date': '2026-12-19',
+        });
+
+        final record = (data['record']! as Map).cast<String, Object?>();
+        expect(record['owed_back_by'], '2026-12-19');
+
+        final loans = await LoanDb.instance.getLoans();
+        expect(loans, hasLength(2));
+        for (final loan in loans) {
+          expect(loan.dueDate, DateTime(2026, 12, 19));
+        }
+      });
+
       test('shares that eat the whole bill are refused', () async {
         final error = await failing('split_expense', {
           'title': 'Biryani',
@@ -818,7 +1000,7 @@ void main() {
         for (final tool in registry.tools)
           if (tool.kind == ToolKind.write) tool.name,
       ];
-      expect(writes, hasLength(8));
+      expect(writes, hasLength(9));
 
       final direct = writes
           .where((name) => approvalFor(name) == WriteApproval.direct)
@@ -827,7 +1009,7 @@ void main() {
           .where((name) => approvalFor(name) == WriteApproval.confirmed)
           .toSet();
 
-      expect(direct, hasLength(6));
+      expect(direct, hasLength(7));
       expect(confirmed, hasLength(2));
       expect(direct.intersection(confirmed), isEmpty);
     });
@@ -835,6 +1017,7 @@ void main() {
     test('one record the user named runs on its own', () {
       expect(writesThatRunAtOnce, {
         'create_expense',
+        'update_expense',
         'create_recurring',
         'create_loan',
         'split_expense',

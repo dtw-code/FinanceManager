@@ -58,13 +58,27 @@ class _LoansPageState extends State<LoansPage> {
     final created = await showModalBottomSheet<Loan>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => NewLoan(
-        repository: widget.repository,
-        knownPeople: _data.people,
-      ),
+      builder: (ctx) =>
+          NewLoan(repository: widget.repository, knownPeople: _data.people),
     );
 
     if (created == null || !mounted) return;
+    await _load();
+  }
+
+  /// Correct a transaction, from a double-tap on its card.
+  Future<void> _openEditSheet(Loan loan) async {
+    final saved = await showModalBottomSheet<Loan>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => NewLoan(
+        repository: widget.repository,
+        knownPeople: _data.people,
+        loanToEdit: loan,
+      ),
+    );
+
+    if (saved == null || !mounted) return;
     await _load();
   }
 
@@ -90,9 +104,7 @@ class _LoansPageState extends State<LoansPage> {
 
   void _toggleCard(Loan loan) {
     setState(() {
-      _expandedTransId = _expandedTransId == loan.transId
-          ? null
-          : loan.transId;
+      _expandedTransId = _expandedTransId == loan.transId ? null : loan.transId;
     });
   }
 
@@ -209,10 +221,7 @@ class _LoansPageState extends State<LoansPage> {
 
     if (_isLoading) {
       return Scaffold(
-        appBar: AppBar(
-          title: const Text('Borrow & Lend'),
-          centerTitle: true,
-        ),
+        appBar: AppBar(title: const Text('Borrow & Lend'), centerTitle: true),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
@@ -309,6 +318,7 @@ class _LoansPageState extends State<LoansPage> {
                                 expanded: _expandedTransId == loan.transId,
                                 creditScore: _creditScores[loan.personId],
                                 onTap: () => _toggleCard(loan),
+                                onDoubleTap: () => _openEditSheet(loan),
                                 onMarkComplete: () => _markComplete(loan),
                                 onDelete: () => _deleteLoan(loan),
                               );

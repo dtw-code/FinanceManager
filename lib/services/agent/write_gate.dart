@@ -60,6 +60,10 @@ enum WriteApproval {
 /// already talking about.
 const writesThatRunAtOnce = <String>{
   'create_expense',
+  // A correction to one row the user just named, field by field, and the
+  // undo puts the old values back. Asking for a card here would make
+  // fixing a figure slower than recording it wrongly was.
+  'update_expense',
   'create_recurring',
   'create_loan',
   // One batch: the user's share as an expense, everyone else's as loans,

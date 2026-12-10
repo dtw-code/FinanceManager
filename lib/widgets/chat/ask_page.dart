@@ -176,7 +176,6 @@ class _AskPageState extends State<AskPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final messages = _controller.messages;
 
     return Scaffold(
       appBar: AppBar(
@@ -206,37 +205,84 @@ class _AskPageState extends State<AskPage> {
           Expanded(
             child: _controller.isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : messages.isEmpty
-                ? _Empty(onPick: (question) => _controller.send(question))
-                : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
-                    itemCount: messages.length,
-                    itemBuilder: (ctx, index) =>
-                        messages[index].role == MessageRole.user
-                        ? _Question(message: messages[index])
-                        : _Answer(message: messages[index]),
-                  ),
+                : _transcript(),
           ),
-          // Once the model starts writing, the words are better news
-          // than a spinner.
-          if (_controller.isSending)
-            _controller.streamingText.isEmpty || _controller.isStopping
-                ? _Thinking(
-                    label: _controller.isStopping
-                        ? 'Stopping'
-                        : 'Reading your data',
-                  )
-                : _Answer.streaming(_controller.streamingText),
-          for (final write in _controller.pendingWrites)
-            _ConfirmCard(
-              write: write,
-              onConfirm: () => _controller.confirmWrite(write.id),
-              onCancel: () => _controller.cancelWrite(write.id),
-            ),
-          ..._notices(theme),
+          _noticeStrip(theme),
           _composer(theme),
         ],
+      ),
+    );
+  }
+
+  /// The conversation, with everything that belongs to the turn in flight
+  /// inside the same scroll view.
+  ///
+  /// The answer being written, and any card waiting on a tap, used to sit
+  /// below the list as fixed children of the screen's column. Both of them
+  /// grow — an answer grows a line at a time as it streams — and the column
+  /// had no room to give once the keyboard had taken half the screen, so a
+  /// turn typed into with the keyboard up overflowed for as long as the
+  /// words kept arriving. In the list they are just more content to scroll,
+  /// which is also where a reader expects the newest words to be.
+  Widget _transcript() {
+    final messages = _controller.messages;
+    final writes = _controller.pendingWrites;
+    final sending = _controller.isSending;
+
+    final trailing = <Widget>[
+      // Once the model starts writing, the words are better news than a
+      // spinner.
+      if (sending)
+        _controller.streamingText.isEmpty || _controller.isStopping
+            ? _Thinking(
+                label: _controller.isStopping
+                    ? 'Stopping'
+                    : 'Reading your data',
+              )
+            : _Answer.streaming(_controller.streamingText),
+      for (final write in writes)
+        _ConfirmCard(
+          write: write,
+          onConfirm: () => _controller.confirmWrite(write.id),
+          onCancel: () => _controller.cancelWrite(write.id),
+        ),
+    ];
+
+    if (messages.isEmpty && trailing.isEmpty) {
+      return _Empty(onPick: (question) => _controller.send(question));
+    }
+
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 8),
+      itemCount: messages.length + trailing.length,
+      itemBuilder: (ctx, index) {
+        if (index >= messages.length) {
+          return trailing[index - messages.length];
+        }
+        return messages[index].role == MessageRole.user
+            ? _Question(message: messages[index])
+            : _Answer(message: messages[index]);
+      },
+    );
+  }
+
+  /// The notices, in a strip that cannot push the composer off the screen.
+  ///
+  /// Four of them, each free to wrap onto several lines, is more height
+  /// than a screen with the keyboard up has spare. The ceiling is a share
+  /// of the screen rather than a fixed number of pixels so it holds on a
+  /// small phone, and past it the strip scrolls.
+  Widget _noticeStrip(ThemeData theme) {
+    final notices = _notices(theme);
+    if (notices.isEmpty) return const SizedBox.shrink();
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.25,
+      ),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, children: notices),
       ),
     );
   }

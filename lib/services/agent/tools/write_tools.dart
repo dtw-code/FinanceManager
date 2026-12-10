@@ -226,7 +226,9 @@ class CreateExpenseTool extends WriteTool {
     if (date.isAfter(now.add(const Duration(days: 1)))) {
       throw ToolArgumentException(
         ToolError.invalidArgument(
-          'That date is in the future. Record it when it happens.',
+          'That date is in the future; today is '
+          '${isoDay(DateTime(now.year, now.month, now.day))}. Record it when '
+          'it happens.',
           field: 'date',
         ),
       );
@@ -251,6 +253,157 @@ class CreateExpenseTool extends WriteTool {
           date: date,
           tagId: tagId,
         ),
+      ),
+    );
+  }
+}
+
+/// Corrects an expense that is already recorded.
+///
+/// The commonest correction anybody makes out loud is to a figure they
+/// just gave — "it was 20, not 25" — and without this the only answer was
+/// to undo the row and record it again, which is two steps to fix one
+/// field and loses the original row from the ledger. Every field is
+/// optional and anything left out keeps the value it has, so a correction
+/// to the amount cannot quietly move the date.
+class UpdateExpenseTool extends WriteTool {
+  const UpdateExpenseTool(super.deps);
+
+  @override
+  String get name => 'update_expense';
+
+  @override
+  String get description =>
+      'Correct an expense that is already recorded — its amount, title, tag '
+      'or date. Use this when the user revises something they just told you '
+      '("it was 20, not 25"); do not ask them to undo and record it again. '
+      'Needs the expense id: the record tool result you just got carries '
+      'it, otherwise find it with query_expenses. Pass only the fields that '
+      'change; the rest stay as they are. Saves straight away and tells you '
+      'what changed; the user can undo it.';
+
+  @override
+  Map<String, Object?> get schema => toolSchema(
+    properties: {
+      'expense_id': stringProp('The expense to correct, by id.'),
+      'title': stringProp('The corrected description. Omit to keep it.'),
+      'amount': numberProp('The corrected amount in rupees. Omit to keep it.'),
+      'tag_id': stringProp(
+        'The corrected tag, from get_taxonomy. Omit to keep it.',
+      ),
+      'date': stringProp('The corrected day, YYYY-MM-DD. Omit to keep it.'),
+    },
+    required: ['expense_id'],
+  );
+
+  @override
+  Future<ToolResult> run(ToolArgs args) async {
+    final id = args.requireString('expense_id');
+    final title = args.optionalString('title');
+    final amount = args.optionalDouble('amount');
+    final tagId = args.optionalString('tag_id');
+    final date = args.optionalDate('date');
+    final now = deps.clock();
+    final today = DateTime(now.year, now.month, now.day);
+
+    if (title == null && amount == null && tagId == null && date == null) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'Nothing to change. Name at least one of title, amount, tag_id or '
+          'date.',
+          field: 'expense_id',
+        ),
+      );
+    }
+
+    final all = await deps.expenses.loadAllExpenses();
+    final current = all.where((expense) => expense.id == id).firstOrNull;
+    if (current == null) {
+      throw ToolArgumentException(
+        ToolError.notFound(
+          'No expense with id "$id". Find it with query_expenses.',
+          field: 'expense_id',
+        ),
+      );
+    }
+
+    if (amount != null && amount <= 0) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'An expense has to be more than zero.',
+          field: 'amount',
+        ),
+      );
+    }
+
+    // Same rule as recording one: a tag that does not exist would move the
+    // row to "uncategorised" without anyone being told.
+    String? tagName;
+    if (tagId != null) {
+      final catalog = await deps.categories.loadCatalog();
+      final tag = catalog.tag(tagId);
+      if (tag == null) {
+        throw ToolArgumentException(
+          ToolError.notFound('No tag with id "$tagId".', field: 'tag_id'),
+        );
+      }
+      tagName = tag.name;
+    }
+
+    if (date != null && date.isAfter(today.add(const Duration(days: 1)))) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'That date is in the future; today is ${isoDay(today)}.',
+          field: 'date',
+        ),
+      );
+    }
+
+    final updated = current.copyWith(
+      title: title?.trim(),
+      amount: amount,
+      tagId: tagId,
+      date: date,
+    );
+
+    // What actually moves, field by field, so the answer can say it and the
+    // idempotency key is built from the change rather than the whole row.
+    final changes = <String, Object?>{
+      if (title != null && updated.title != current.title)
+        'title': {'from': current.title, 'to': updated.title},
+      if (amount != null && money(updated.amount) != money(current.amount))
+        'amount': {'from': money(current.amount), 'to': money(updated.amount)},
+      if (tagId != null && updated.tagId != current.tagId)
+        'tag_id': {'from': current.tagId, 'to': tagId, 'to_name': tagName},
+      if (date != null && isoDay(updated.date) != isoDay(current.date))
+        'date': {'from': isoDay(current.date), 'to': isoDay(updated.date)},
+    };
+
+    if (changes.isEmpty) {
+      return ToolResult.ok({
+        'already_done': true,
+        'summary':
+            '"${current.title}" is already recorded that way; nothing '
+            'changed.',
+      });
+    }
+
+    return offer(
+      title: 'Correct an expense',
+      preview: {
+        'expense_id': id,
+        'title': updated.title,
+        'amount': money(updated.amount),
+        'tag_id': updated.tagId,
+        'date': isoDay(updated.date),
+        'changed': changes,
+      },
+      commit: (key) => asAgent(
+        changes.containsKey('amount')
+            ? 'Corrected "${updated.title}" to ${rupees(updated.amount)}'
+            : 'Corrected "${updated.title}"',
+        key,
+        () => deps.expenses.updateExpense(updated),
       ),
     );
   }
@@ -359,7 +512,11 @@ class CreateLoanTool extends WriteTool {
             'it.',
         'enum': ['lend', 'borrow'],
       },
-      'due_date': stringProp('When it is expected back, YYYY-MM-DD.'),
+      'due_date': stringProp(
+        'When it is expected back, YYYY-MM-DD. Work out a relative term — '
+        '"in a week", "end of the month" — from the date in your '
+        'instructions.',
+      ),
     },
     required: ['person_name', 'amount', 'direction', 'due_date'],
   );
@@ -370,6 +527,24 @@ class CreateLoanTool extends WriteTool {
     final amount = args.requireDouble('amount');
     final direction = args.oneOf('direction', const ['lend', 'borrow']);
     final dueDate = args.requireDate('due_date');
+    final now = deps.clock();
+    final today = DateTime(now.year, now.month, now.day);
+
+    // A loan recorded now cannot already have been due. The guard is here
+    // because the failure it catches is silent otherwise: a model that has
+    // the wrong idea of what year it is produces a plausible-looking date,
+    // and the row lands overdue by months with nobody told. Refusing it
+    // names today, which is what the model needs to correct itself.
+    if (dueDate.isBefore(today)) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'That due date, ${isoDay(dueDate)}, has already passed — today is '
+          '${isoDay(today)}. Work the term out from today and send a date '
+          'from today onwards.',
+          field: 'due_date',
+        ),
+      );
+    }
 
     if (amount <= 0) {
       throw ToolArgumentException(
@@ -683,7 +858,8 @@ class SplitExpenseTool extends WriteTool {
       'date': stringProp('The day of the bill, YYYY-MM-DD. Defaults today.'),
       'due_date': stringProp(
         'When the others should pay back, YYYY-MM-DD. Defaults to 30 days '
-        'after the bill.',
+        'after the bill. Work out a relative term — "in a week" — from '
+        'the date in your instructions.',
       ),
     },
     required: ['title', 'total_amount', 'tag_id', 'shares'],
@@ -711,8 +887,25 @@ class SplitExpenseTool extends WriteTool {
     if (date.isAfter(now.add(const Duration(days: 1)))) {
       throw ToolArgumentException(
         ToolError.invalidArgument(
-          'That date is in the future. Record it when it happens.',
+          'That date is in the future; today is '
+          '${isoDay(DateTime(now.year, now.month, now.day))}. Record it when '
+          'it happens.',
           field: 'date',
+        ),
+      );
+    }
+
+    // The same guard as create_loan, for the same reason: everyone else's
+    // share becomes a loan, and a due date before the bill itself is a
+    // model that has lost track of the year rather than anything the user
+    // asked for.
+    if (dueDate.isBefore(date)) {
+      throw ToolArgumentException(
+        ToolError.invalidArgument(
+          'That return date, ${isoDay(dueDate)}, is before the bill on '
+          '${isoDay(date)} — today is ${isoDay(DateTime(now.year, now.month, now.day))}. '
+          'Work the term out from today and send a date after the bill.',
+          field: 'due_date',
         ),
       );
     }

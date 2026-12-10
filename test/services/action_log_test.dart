@@ -274,6 +274,73 @@ void main() {
       expect((await history()).every((entry) => entry.isUndone), isTrue);
     });
 
+    test('correcting a loan edits the row and keeps its history', () async {
+      final repository = LoanRepository();
+      final loan = await repository.createLoan(
+        personName: 'Rahul',
+        amount: 3000,
+        type: LoanType.lend,
+        dueDate: DateTime(2026, 12, 18),
+      );
+
+      final corrected = await repository.updateLoan(
+        loan,
+        personName: 'Rahul',
+        amount: 2500,
+        type: LoanType.lend,
+        dueDate: DateTime(2026, 12, 25),
+      );
+
+      expect(corrected.transId, loan.transId, reason: 'the same row');
+      expect(corrected.amount, 2500);
+      expect(corrected.dueDate, DateTime(2026, 12, 25));
+      expect(
+        corrected.createdAt,
+        loan.createdAt,
+        reason: 'editing is not retyping',
+      );
+
+      final open = await LoanDb.instance.getLoans();
+      expect(open, hasLength(1));
+      expect(open.single.amount, 2500);
+    });
+
+    test('a loan moved to another person rescores both', () async {
+      final repository = LoanRepository();
+      final loan = await repository.createLoan(
+        personName: 'Rahul',
+        amount: 3000,
+        type: LoanType.lend,
+        dueDate: DateTime(2026, 12, 18),
+      );
+
+      final corrected = await repository.updateLoan(
+        loan,
+        personName: 'Yadav',
+        amount: 3000,
+        type: LoanType.lend,
+        dueDate: DateTime(2026, 12, 18),
+      );
+
+      expect(corrected.personName, 'Yadav');
+      expect(corrected.personId, isNot(loan.personId));
+
+      final people = await LoanDb.instance.getPeople();
+      expect(
+        people.map((person) => person.name),
+        containsAll(['Rahul', 'Yadav']),
+        reason: 'the old person stays; only the record moved',
+      );
+
+      // The person it came from and the person it went to both have a
+      // different history now, so both scores were recomputed in the batch.
+      final entries = await history();
+      final rescored = entries
+          .where((entry) => entry.toolName == 'recompute_credit_score')
+          .toList();
+      expect(rescored.length, greaterThanOrEqualTo(2));
+    });
+
     test('settling a loan restores both the loan and the score', () async {
       final repository = LoanRepository();
       final loan = await repository.createLoan(

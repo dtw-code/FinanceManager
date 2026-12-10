@@ -6,6 +6,11 @@ import 'package:expense_tracker/models/loan.dart';
 ///
 /// Tapping the card reveals the action row: "Mark Complete" on the left and the
 /// delete icon on the right of the row below the details.
+///
+/// Double-tapping opens it for editing, which is the same gesture an
+/// expense uses. A wrong figure on a loan is worth correcting rather than
+/// deleting and retyping: the created date and the person's history hang
+/// off the row.
 class LoanCard extends StatelessWidget {
   const LoanCard({
     super.key,
@@ -14,6 +19,7 @@ class LoanCard extends StatelessWidget {
     required this.onTap,
     required this.onMarkComplete,
     required this.onDelete,
+    this.onDoubleTap,
     this.creditScore,
   });
 
@@ -22,6 +28,9 @@ class LoanCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onMarkComplete;
   final VoidCallback onDelete;
+
+  /// Opens the edit sheet. Null leaves the card tap-only.
+  final VoidCallback? onDoubleTap;
   final int? creditScore;
 
   @override
@@ -37,6 +46,7 @@ class LoanCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onDoubleTap: onDoubleTap,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
           child: Column(
@@ -138,6 +148,8 @@ class LoanCard extends StatelessWidget {
                       _MetaText('Returned ${loan.formattedReturnDate}'),
                     if (creditScore != null)
                       _MetaText('Credit score $creditScore/100'),
+                    if (onDoubleTap != null)
+                      const _MetaText('Double-tap to edit'),
                   ],
                 ),
                 const SizedBox(height: 4),

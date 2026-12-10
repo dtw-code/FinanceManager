@@ -2061,6 +2061,90 @@ is struck through where it was recorded.
 
 ---
 
+## C11.7 — Corrections, a date the model can trust, and two gestures — **done**
+
+**Goal.** Four things the first days of real use turned up. Two are the
+agent's, two are the screens'.
+
+### "It was 20, not 25"
+
+What happened: *"I spent 25 rs on a munch today"*, recorded; *"it was 20
+rs actually"* — and the model asked the user to undo the row so it could
+add another one. It was right about what it could do. Every write tool
+C8 and C9 built either adds a record or marks one; none of them edits a
+field, so the only way to change a figure was to delete and retype.
+
+`update_expense` takes the expense id and any of title, amount, tag or
+date, and leaves out what was not named — a correction to the amount
+cannot quietly move the date. The result names what moved, field by
+field and with the old value, so the answer can say *"changed it to
+₹20"* rather than repeating its own arguments back. Nothing changed
+means `already_done` and no row written.
+
+It runs at once rather than behind a card, by the same reasoning
+`write_gate.dart` gives for the two `mark_` tools: one row the user just
+named, and an undo that restores exactly the fields it changed. A card
+there would have made fixing a figure slower than recording it wrongly
+was.
+
+### The model does not know what day it is
+
+What happened: *"I have spent 194 rs on pizza, divide it between rahul
+and yadav and keep the return date as one week"* — and the return date
+landed about a year in the past, in a month nobody had mentioned.
+
+It was never a split bug. The prompt carried no date. `get_snapshot`
+returns `today`, but only if it is called, and nothing in the
+instructions said the model had no other way of knowing. So "one week"
+was resolved against whenever the weights were trained, which produced a
+date that looks entirely plausible and is a year out.
+
+Two changes, because either alone leaves a hole:
+
+- `AgentRunner.datedLine` appends today's date and weekday to the
+  prompt, with the instruction that every relative date — today,
+  yesterday, next Friday, in a week, end of the month — is worked out
+  from that line and sent as a full `YYYY-MM-DD`. It goes at the **end**
+  of the prompt, after everything that does not change, so the date
+  rolling over does not invalidate the cached prefix.
+- The tools refuse a date that cannot be right, and name today in the
+  refusal so the model can correct itself: a loan cannot already be due
+  the day it is recorded, and a split's return date cannot precede the
+  bill. A guard is needed as well as the prompt because this failure is
+  silent otherwise — a wrong date is a valid date, and the row lands
+  overdue by months with nobody told.
+
+### Deleting an expense is a tap now
+
+Swipe-to-delete is invisible until you already know it is there, and it
+commits the moment the finger lifts: the only thing between a stray
+horizontal drag and a deleted record was the undo snackbar. A single tap
+now opens a delete button beside the card, the card narrowing by exactly
+the width the button takes — so the control says what it does and
+nothing happens until it is pressed. One card is open at a time; scrolling
+closes it. A closed card's button is clipped to no width **and** disabled,
+so it is unreachable by touch and by a screen reader.
+
+### A loan can be corrected like an expense
+
+Double-tap already opened an expense for editing; a loan had no edit at
+all, so a wrong figure meant deleting the row — losing its created date
+and the person's history with it. The same gesture now opens the sheet
+that recorded it, with the values in place. `LoanRepository.updateLoan`
+puts the person, the loan and the credit scores in one batch, and
+rescores **both** people when a record moves between them, because the
+person it came from has a different history now too. The return date is
+not on the form: settling sets it and reopening clears it, and a second
+way to say the same thing is a way for the two to disagree.
+
+### Carried forward
+
+- **The agent still cannot correct a loan.** The screen can; there is no
+  `update_loan` tool. The gap is deliberate for now — nobody has asked
+  the agent to fix a loan out loud.
+
+---
+
 ## Deferred, with triggers
 
 | Item | Build it when |

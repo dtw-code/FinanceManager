@@ -63,6 +63,7 @@ class ToolRegistry {
       // refuses ToolKind.write unless it was built to allow it, so this
       // list growing is not the decision.
       CreateExpenseTool(this.writes),
+      UpdateExpenseTool(this.writes),
       CreateRecurringTool(this.writes),
       CreateLoanTool(this.writes),
       MarkRecurringPaidTool(this.writes),
