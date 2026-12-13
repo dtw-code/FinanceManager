@@ -1,5 +1,5 @@
 name: expense_tracker
-description: "A new Flutter project."
+description: "Private, on-device personal finance: bank-alert auto-import, voice entry, and an assistant that answers from your own data."
 publish_to: 'none'
 
 version: 1.0.0+1

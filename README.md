@@ -1,10 +1,10 @@
-# Expense Tracker
+# FinanceManager
 
-**A finance app that does the typing, the maths and the remembering for you.**
+**Private, on-device personal finance — it does the typing, the maths and the remembering for you.**
 
 Most expense apps are a form with a chart on top. You log faithfully for nine
 days, miss three, and the data stops being worth looking at. This one is built
-around the places that actually fails:
+around the places where that actually breaks down:
 
 - **You don't log it.** Bank SMS and bank alert notifications are parsed into
   expenses on the phone, so money you spent shows up whether or not you
@@ -135,8 +135,8 @@ Needs the Flutter SDK ([install guide](https://flutter.dev/docs/get-started/inst
 Dart comes with it.
 
 ```bash
-git clone https://github.com/dtw-code/ExpenseTrackerApp.git
-cd ExpenseTrackerApp
+git clone https://github.com/dtw-code/FinanceManager.git
+cd FinanceManager
 flutter pub get
 flutter run
 ```
@@ -180,4 +180,4 @@ Pull requests welcome. Fork, branch, commit, push, open a PR. If you're
 touching money maths, the calculator and its test come together — that's the
 one rule the whole design rests on.
 
-Issues and suggestions: [open an issue](https://github.com/dtw-code/ExpenseTrackerApp/issues).
+Issues and suggestions: [open an issue](https://github.com/dtw-code/FinanceManager/issues).
